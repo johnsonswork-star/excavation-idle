@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Utility line strike marker">
+  <title>Utility line strike marker</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <path d="M9 22 H20 L24 16 L28 22 H39" fill="none" stroke="#4A7A9A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M9 30 H39" fill="none" stroke="#C45A0C" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M21 34 Q24 38 27 34" fill="#4A7A9A" opacity="0.7"/>
+  <path d="M22 12 L26 8 L24.5 13.5 L29 10" fill="none" stroke="#F0C84A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="24" cy="24" r="3.1" fill="#C45A0C" stroke="#5A3D28" stroke-width="1.2"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Play control">
+  <title>Play control</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <circle cx="24" cy="24" r="13" fill="#F07818" stroke="#5A3D28" stroke-width="1.7"/>
+  <path d="M20 17 L32 24 L20 31 Z" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.2" stroke-linejoin="round"/>
+</svg>

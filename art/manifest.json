@@ -1,90 +1,287 @@
 {
   "version": 1,
-  "notes": "Stub manifest for Game Art. Paths stay null until illustrated assets land. Keys are stable for the UI.",
+  "job": "Job 01: Oak Creek House Pad",
+  "notes": "Illustrated Level 1 assets. Keys are stable for the UI. Alias keys match the scaffold stub.",
   "assets": {
     "pad.stage0": {
       "key": "pad.stage0",
       "label": "Stage 0 Raw Lot",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/pads/pad-stage0.svg",
+      "category": "pad",
+      "width": 640,
+      "height": 400,
+      "format": "svg",
+      "alt": "Raw Oak Creek lot with grass, wild tufts, brush, lot boundary, and driveway edge"
     },
     "pad.stage1": {
       "key": "pad.stage1",
       "label": "Stage 1 Mobilized",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/pads/pad-stage1.svg",
+      "category": "pad",
+      "width": 640,
+      "height": 400,
+      "format": "svg",
+      "alt": "Mobilized lot with survey stakes, orange flagging, silt fence, utility trailer, and skid steer"
     },
     "pad.stage2": {
       "key": "pad.stage2",
       "label": "Stage 2 Excavated",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/pads/pad-stage2.svg",
+      "category": "pad",
+      "width": 640,
+      "height": 400,
+      "format": "svg",
+      "alt": "Excavated pad with fresh-cut dark earth, beveled edges, and a topsoil spoil pile"
     },
     "pad.stage3": {
       "key": "pad.stage3",
       "label": "Stage 3 Base Hauled",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/pads/pad-stage3.svg",
+      "category": "pad",
+      "width": 640,
+      "height": 400,
+      "format": "svg",
+      "alt": "Pad with crushed limestone dumped and partly spread, skid steer working the fill"
     },
     "pad.stage4": {
       "key": "pad.stage4",
       "label": "Stage 4 Compacted Pad",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/pads/pad-stage4.svg",
+      "category": "pad",
+      "width": 640,
+      "height": 400,
+      "format": "svg",
+      "alt": "Smooth compacted light-tan limestone house pad ready for concrete"
     },
     "machine.skidSteer": {
       "key": "machine.skidSteer",
       "label": "Skid Steer",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/machines/skid-steer.svg",
+      "category": "machine",
+      "width": 240,
+      "height": 180,
+      "format": "svg",
+      "alt": "Level 1 safety-orange skid steer loader with cab cage, lift arms, bucket, and tires"
     },
     "crew.operator": {
       "key": "crew.operator",
       "label": "Operator",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/crew/operator.svg",
+      "category": "crew",
+      "width": 128,
+      "height": 128,
+      "format": "svg",
+      "alt": "Laborer operator wearing a hard hat and hi-vis vest over a work shirt"
     },
     "ui.cash": {
       "key": "ui.cash",
       "label": "Cash",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/ui/cash.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Illustrated cash bills"
     },
     "ui.clock": {
       "key": "ui.clock",
       "label": "Clock and day",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/ui/clock.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Shift clock"
+    },
+    "ui.day": {
+      "key": "ui.day",
+      "label": "Day",
+      "path": "art/ui/day.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Day calendar badge with sun"
+    },
+    "ui.permitPermitted": {
+      "key": "ui.permitPermitted",
+      "label": "Permit permitted",
+      "path": "art/ui/permit-permitted.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Permitted approved badge"
+    },
+    "ui.permitUnpermitted": {
+      "key": "ui.permitUnpermitted",
+      "label": "Permit unpermitted",
+      "path": "art/ui/permit-unpermitted.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Unpermitted fly-by-night warning badge"
+    },
+    "ui.siteInbox": {
+      "key": "ui.siteInbox",
+      "label": "Site Inbox",
+      "path": "art/ui/site-inbox.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Site Inbox clipboard tray"
+    },
+    "ui.eventUtilityStrike": {
+      "key": "ui.eventUtilityStrike",
+      "label": "Utility line strike",
+      "path": "art/ui/event-utility-strike.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Utility line strike marker"
+    },
+    "ui.eventNeighbor": {
+      "key": "ui.eventNeighbor",
+      "label": "Neighbor complaint",
+      "path": "art/ui/event-neighbor.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Neighbor complaint marker"
+    },
+    "ui.eventInspector": {
+      "key": "ui.eventInspector",
+      "label": "Inspector arrival",
+      "path": "art/ui/event-inspector.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Inspector arrival marker"
+    },
+    "ui.eventRaiseRequest": {
+      "key": "ui.eventRaiseRequest",
+      "label": "Operator raise request",
+      "path": "art/ui/event-raise-request.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Operator raise request marker"
+    },
+    "ui.eventMinorMistake": {
+      "key": "ui.eventMinorMistake",
+      "label": "Minor operator mistake",
+      "path": "art/ui/event-minor-mistake.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Minor operator mistake marker"
+    },
+    "ui.btnPlay": {
+      "key": "ui.btnPlay",
+      "label": "Play",
+      "path": "art/ui/btn-play.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Play control"
+    },
+    "ui.btnPause": {
+      "key": "ui.btnPause",
+      "label": "Pause",
+      "path": "art/ui/btn-pause.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Pause control"
+    },
+    "ui.btnAssign": {
+      "key": "ui.btnAssign",
+      "label": "Assign",
+      "path": "art/ui/btn-assign.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Assign operator control"
+    },
+    "ui.btnSettings": {
+      "key": "ui.btnSettings",
+      "label": "Settings",
+      "path": "art/ui/btn-settings.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Settings control"
+    },
+    "ui.btnRetry": {
+      "key": "ui.btnRetry",
+      "label": "Retry",
+      "path": "art/ui/btn-retry.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Retry job control"
+    },
+    "ui.awaySafe": {
+      "key": "ui.awaySafe",
+      "label": "Play It Safe",
+      "path": "art/ui/away-safe.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Away policy, play it safe"
+    },
+    "ui.awayHold": {
+      "key": "ui.awayHold",
+      "label": "Hold for Me",
+      "path": "art/ui/away-hold.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Away policy, hold for me"
     },
     "ui.permit.permitted": {
       "key": "ui.permit.permitted",
       "label": "Permit permitted",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/ui/permit-permitted.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Permitted approved badge"
     },
     "ui.permit.unpermitted": {
       "key": "ui.permit.unpermitted",
       "label": "Permit unpermitted",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/ui/permit-unpermitted.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Unpermitted fly-by-night warning badge"
     },
     "ui.inbox": {
       "key": "ui.inbox",
       "label": "Site Inbox",
-      "path": null,
-      "width": null,
-      "height": null
+      "path": "art/ui/site-inbox.svg",
+      "category": "ui",
+      "width": 48,
+      "height": 48,
+      "format": "svg",
+      "alt": "Site Inbox clipboard tray"
     }
   }
 }

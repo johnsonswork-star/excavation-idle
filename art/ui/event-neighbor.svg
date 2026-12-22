@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Neighbor complaint marker">
+  <title>Neighbor complaint marker</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <path d="M9 27 L18 18 L27 27 V37 H9 Z" fill="#C4A06A" stroke="#5A3D28" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M9 27 L18 18 L27 27" fill="#A67C4E" stroke="#5A3D28" stroke-width="1.4" stroke-linejoin="round"/>
+  <rect x="16" y="30" width="4.5" height="7" fill="#4A6A8A" stroke="#5A3D28" stroke-width="1"/>
+  <rect x="12" y="29" width="3.2" height="3.2" fill="#F6EFE2" stroke="#5A3D28" stroke-width="0.9"/>
+  <path d="M29 14 h11 v11 h-4.2 l-3.2 3.2 v-3.2 H29 z" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.4" stroke-linejoin="round"/>
+  <path d="M32 18.5 h5 M32 22 h3.5" stroke="#C45A0C" stroke-width="1.4" stroke-linecap="round"/>
+</svg>

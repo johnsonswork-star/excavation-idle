@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Settings control">
+  <title>Settings control</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <path d="M24.00 14.60 L26.88 11.12 L29.05 11.80 L29.41 16.31 L30.65 17.35 L35.15 16.93 L36.20 18.95 L33.26 22.38 L33.40 24.00 L36.88 26.88 L36.20 29.05 L31.69 29.41 L30.65 30.65 L31.07 35.15 L29.05 36.20 L25.62 33.26 L24.00 33.40 L21.12 36.88 L18.95 36.20 L18.59 31.69 L17.35 30.65 L12.85 31.07 L11.80 29.05 L14.74 25.62 L14.60 24.00 L11.12 21.12 L11.80 18.95 L16.31 18.59 L17.35 17.35 L16.93 12.85 L18.95 11.80 L22.38 14.74 Z" fill="#A67C4E" stroke="#5A3D28" stroke-width="1.5" stroke-linejoin="round"/>
+  <circle cx="24" cy="24" r="4.2" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.4"/>
+  <circle cx="24" cy="24" r="1.8" fill="#F07818"/>
+</svg>
