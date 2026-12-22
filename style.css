@@ -566,6 +566,19 @@ body {
   padding-left: 1.1rem;
 }
 
+.upgrade-card {
+  margin-top: 0.9rem;
+  padding: 0.75rem 0.8rem;
+  border: 2px dashed var(--line);
+  border-radius: 0.75rem;
+  background: #fff;
+  max-width: 100%;
+}
+
+.upgrade-card h3 {
+  margin: 0;
+}
+
 @media (min-width: 48rem) {
   .app-shell {
     width: min(100%, 52rem);
