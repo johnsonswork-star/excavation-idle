@@ -117,9 +117,7 @@ export function renderUI(state) {
 
 function isSetupOpen(state) {
   if (state.jobStatus === JOB_STATUS.WON || state.jobStatus === JOB_STATUS.FAILED) return false;
-  if (state.jobStarted === true) return false;
-  if (state.jobStarted === false) return true;
-  return state.permitStatus === PERMIT_STATUS.UNDECIDED;
+  return state.jobSetupComplete !== true;
 }
 
 function renderHud(state) {
@@ -188,8 +186,9 @@ function renderSetup(state) {
 
   const safety = rootEl.querySelector('[data-action="site-safety"]');
   if (safety) {
-    safety.setAttribute('aria-pressed', state.siteSafetySetup ? 'true' : 'false');
-    safety.textContent = state.siteSafetySetup
+    const safetyOn = Boolean(state.safetyPrep);
+    safety.setAttribute('aria-pressed', safetyOn ? 'true' : 'false');
+    safety.textContent = safetyOn
       ? `Site Safety Setup on (${formatCash(safetyCost())})`
       : `Site Safety Setup (${formatCash(safetyCost())} cones and signage)`;
   }
@@ -225,7 +224,7 @@ function renderCandidatePool(state, selector) {
   const host = rootEl.querySelector(selector);
   if (!host) return;
   const pool = candidateList(state);
-  const hiredId = state.activeOperatorId;
+  const hiredId = state.pendingHireId || state.activeOperatorId;
   const sig = JSON.stringify({
     pool: pool.map((c) => [c.id, c.wage, c.hireCost, c.tier]),
     hiredId,
@@ -314,7 +313,7 @@ function renderSchedule(state) {
   if (endSel && document.activeElement !== endSel) endSel.value = String(endHour);
 
   const hours = Math.max(0, endHour - startHour);
-  setText('[data-schedule="hours"]', `${hours} scheduled hrs`);
+  setText('[data-schedule="hours"]', `${hours} scheduled ${hours === 1 ? 'hr' : 'hrs'}`);
 
   const quietStart = quietHoursStart();
   const quietEnd = quietHoursEnd();
@@ -327,9 +326,11 @@ function renderSchedule(state) {
   const warn = rootEl.querySelector('[data-schedule="warning"]');
   if (warn) {
     warn.hidden = offQuiet === 0;
-    warn.textContent = offQuiet
-      ? `Warning: ${offQuiet} scheduled hr${offQuiet === 1 ? '' : 's'} fall outside quiet hours. Neighbor complaint risk is higher.`
-      : '';
+    warn.textContent = offQuiet === 1
+      ? 'Warning: 1 hr falls outside quiet hours. Neighbor complaint risk is higher.'
+      : offQuiet
+        ? `Warning: ${offQuiet} hrs fall outside quiet hours. Neighbor complaint risk is higher.`
+        : '';
   }
 
   const burn = dailyBurn(state, hours);
@@ -462,6 +463,7 @@ function renderModals(state) {
   if (failed) {
     const autopsy = autopsySummary(state);
     setText('[data-autopsy="reason"]', autopsy.reason);
+    setText('[data-autopsy="total"]', formatCash(autopsy.totalCosts));
     const list = rootEl.querySelector('[data-autopsy="hits"]');
     if (list) {
       list.innerHTML = '';
@@ -516,9 +518,9 @@ function buildShell() {
       <button type="button" class="btn btn-away" data-action="away-policy" aria-pressed="false">Play It Safe</button>
     </header>
 
-    <section class="panel setup-panel" data-view="setup" aria-label="Job setup">
-      <h2>Job Setup</h2>
-      <p class="panel-note">Choose permit, machine, and operator before Day 1 starts.</p>
+    <section class="panel setup-panel" data-view="setup" aria-label="The Office">
+      <h2>The Office</h2>
+      <p class="panel-note">Home base for Job 01. Configure the job here before Day 1 starts.</p>
 
       <h3>Permit choice</h3>
       <div class="choice-grid">
@@ -555,6 +557,10 @@ function buildShell() {
       <div class="choice-grid" data-setup="pool"></div>
       <p class="panel-note" data-setup="upfront">Upfront due at start: $0</p>
       <button type="button" class="btn btn-block btn-primary" data-action="start-job">Start Job 01</button>
+      <article class="upgrade-card" data-office="upgrades">
+        <h3>Upgrades (Coming Soon)</h3>
+        <p class="panel-note">Office upgrades will be available here after Job 01.</p>
+      </article>
     </section>
 
     <div data-view="play">
@@ -627,7 +633,7 @@ function buildShell() {
           <div><dt>Total costs</dt><dd data-win="costs">$0</dd></div>
           <div><dt>Net profit</dt><dd data-win="profit">$0</dd></div>
         </dl>
-        <button type="button" class="btn btn-block btn-primary" data-action="retry">Retry Job 01</button>
+        <button type="button" class="btn btn-block btn-primary" data-action="retry">Return to Office</button>
       </div>
     </div>
 
@@ -637,6 +643,9 @@ function buildShell() {
         <p class="panel-note">Job Autopsy</p>
         <p data-autopsy="reason">The job could not continue.</p>
         <ul class="hit-list" data-autopsy="hits"></ul>
+        <dl class="summary-list">
+          <div><dt>Total costs</dt><dd data-autopsy="total">$0</dd></div>
+        </dl>
         <button type="button" class="btn btn-block btn-primary" data-action="retry">Retry Job 01</button>
       </div>
     </div>
@@ -1047,8 +1056,8 @@ function canStartJob(state) {
   if (state.permitStatus !== PERMIT_STATUS.PERMITTED && state.permitStatus !== PERMIT_STATUS.UNPERMITTED) {
     return false;
   }
-  const hired = (state.operators || []).some((op) => op.id === state.activeOperatorId && !op.quitFlag);
-  return Boolean(hired && (state.setupOperatorHired || state.pendingHireId || state.hireFeePaid));
+  const selectedId = state.pendingHireId || state.activeOperatorId;
+  return Boolean((state.candidatePool || []).some((entry) => entry.id === selectedId));
 }
 
 function startBlockReason(state) {
@@ -1060,13 +1069,12 @@ function startBlockReason(state) {
 
 function setupUpfront(state) {
   let total = 0;
-  if (state.permitStatus === PERMIT_STATUS.PERMITTED) total += firstNumber(state.pendingPermitFee, permitCost());
-  if (state.siteSafetySetup) total += firstNumber(state.pendingSafetyFee, safetyCost());
-  if (machineTierId(state) === 'electric') total += firstNumber(state.pendingMachineFee, machineCatalog().electric.upfront);
-  const hired = (state.operators || []).find((op) => op.id === state.activeOperatorId);
-  if (hired && String(hired.id).startsWith('cand-')) {
-    total += firstNumber(state.pendingHireFee, hired.hireCost, 0);
-  }
+  if (state.permitStatus === PERMIT_STATUS.PERMITTED) total += permitCost();
+  if (state.safetyPrep) total += safetyCost();
+  if (machineTierId(state) === 'electric') total += machineCatalog().electric.upfront;
+  const selectedId = state.pendingHireId || state.activeOperatorId;
+  const hired = (state.candidatePool || []).find((entry) => entry.id === selectedId);
+  if (hired) total += firstNumber(hired.hireCost, hired.hireFee, 0);
   return total;
 }
 
@@ -1154,52 +1162,96 @@ function skillLabel(operator, machine) {
   return `${formatHours(hours)} hrs logged`;
 }
 
+const LEDGER_COST_KEYS = [
+  'permit',
+  'safetyPrep',
+  'machineUpfront',
+  'hireFees',
+  'wages',
+  'fuel',
+  'wear',
+  'bribes',
+  'noiseFines',
+  'vipFines',
+  'unpermittedFines',
+  'safetyFines',
+  'utilityWater',
+  'utilityElectric',
+];
+
+const LEDGER_COST_LABELS = {
+  permit: 'Permit fees',
+  safetyPrep: 'Site safety setup',
+  machineUpfront: 'Machine rental or electric upfront',
+  hireFees: 'Operator hire fees',
+  wages: 'Operator wages',
+  fuel: 'Fuel',
+  wear: 'Wear and maintenance',
+  bribes: 'Neighbor bribes',
+  noiseFines: 'Noise citations',
+  vipFines: 'VIP / HOA President fine',
+  unpermittedFines: 'Unpermitted stop-work fine',
+  safetyFines: 'Site safety fines',
+  utilityWater: 'Water line strike',
+  utilityElectric: 'Electrical line strike',
+};
+
+function ledgerValue(ledger, key) {
+  return ledger && Number.isFinite(ledger[key]) ? ledger[key] : 0;
+}
+
+function ledgerCosts(ledger) {
+  return LEDGER_COST_KEYS.reduce((sum, key) => sum + ledgerValue(ledger, key), 0);
+}
+
+function jobLedger(state) {
+  if (state.winSummary && state.winSummary.ledger) return state.winSummary.ledger;
+  if (state.jobAutopsy && state.jobAutopsy.ledger) return state.jobAutopsy.ledger;
+  return state.ledger || {};
+}
+
 function winSummary(state) {
-  if (state.winSummary && typeof state.winSummary === 'object') {
-    return {
-      payout: firstNumber(state.winSummary.payout, 0),
-      bonus: firstNumber(state.winSummary.bonus, state.winSummary.onTimeBonus, 0),
-      costs: firstNumber(state.winSummary.costs, state.winSummary.totalCosts, 0),
-      profit: firstNumber(state.winSummary.profit, state.winSummary.netProfit, 0),
-    };
-  }
-  const payout = firstNumber(TUNE.PAYOUT_TOTAL, 4500);
-  const bonusDays = firstNumber(TUNE.ON_TIME_BONUS_MAX_DAYS, 5);
-  const bonus = (state.day || 1) <= bonusDays ? firstNumber(TUNE.ON_TIME_BONUS, 500) : 0;
-  const startCash = firstNumber(TUNE.STARTING_CASH, 3000);
-  const profit = (Number.isFinite(state.cash) ? state.cash : 0) - startCash;
-  const costs = Math.max(0, payout + bonus - profit);
+  const summary = state.winSummary && typeof state.winSummary === 'object' ? state.winSummary : {};
+  const ledger = jobLedger(state);
+  const payout = ledgerValue(ledger, 'draws') + ledgerValue(ledger, 'finalPayout');
+  const bonus = ledgerValue(ledger, 'onTimeBonus');
+  const costs = ledgerCosts(ledger);
+  const startCash = firstNumber(TUNE.startCash, TUNE.STARTING_CASH, 2500);
+  const profit = firstNumber(
+    summary.profit,
+    summary.netProfit,
+    Number.isFinite(state.cash) ? state.cash - startCash : payout + bonus - costs,
+  );
   return { payout, bonus, costs, profit };
 }
 
 function autopsySummary(state) {
   const raw = state.jobAutopsy || state.autopsy || {};
-  const hits = Array.isArray(raw.topHits) ? raw.topHits : Array.isArray(raw.costHits) ? raw.costHits : [];
-  if (hits.length > 0) {
-    return {
-      reason: raw.reason || 'The job ran out of cash or could not rehire.',
-      topHits: hits.map((hit) => ({
-        label: hit.label || hit.name || 'Cost hit',
-        amount: firstNumber(hit.amount, hit.cost, 0),
-      })),
-    };
-  }
-  const derived = [];
-  (state.eventLog || []).forEach((entry) => {
-    const text = String(entry.message || '');
-    if (/fine|strike|bribe|hoa|unpermitted|utility/i.test(text)) {
-      derived.push({ label: text, amount: 0 });
-    }
-  });
-  if (derived.length === 0) {
-    derived.push({ label: 'HOA President fine', amount: firstNumber(TUNE.neighborEncounter && TUNE.neighborEncounter.vipBackfireFine, 1800) });
-    derived.push({ label: 'Unpermitted fine', amount: firstNumber(TUNE.UNPERMITTED_STOP_WORK_FINE, 1500) });
-    derived.push({ label: 'Utility strikes', amount: firstNumber(TUNE.UTILITY_STRIKE_FINE, 900) });
-  }
+  const ledger = jobLedger(state);
+  const sourceHits = Array.isArray(raw.topCostHits)
+    ? raw.topCostHits
+    : Array.isArray(raw.topHits)
+      ? raw.topHits
+      : Array.isArray(raw.costHits)
+        ? raw.costHits
+        : [];
+  const topHits = (sourceHits.length > 0 ? sourceHits : hitsFromLedger(ledger)).map((hit) => ({
+    label: hit.label || hit.name || LEDGER_COST_LABELS[hit.key] || 'Cost hit',
+    amount: firstNumber(hit.amount, hit.cost, ledgerValue(ledger, hit.key), 0),
+  }));
   return {
     reason: raw.reason || 'Cash hit $0 or below, or the operator walked out without rehire cash.',
-    topHits: derived.slice(0, 5),
+    topHits,
+    totalCosts: ledgerCosts(ledger),
   };
+}
+
+function hitsFromLedger(ledger) {
+  return LEDGER_COST_KEYS
+    .filter((key) => ledgerValue(ledger, key) > 0)
+    .map((key) => ({ key, label: LEDGER_COST_LABELS[key], amount: ledgerValue(ledger, key) }))
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, 5);
 }
 
 function inboxTitle(type) {

@@ -195,6 +195,10 @@ function fallbackAssign(current, equipmentId, operatorId) {
   return next;
 }
 
+function isOfficeSetup(current) {
+  return current.jobStatus === JOB_STATUS.RUNNING && current.jobSetupComplete !== true;
+}
+
 function applyPermitChoice(current, permitStatus) {
   if (
     permitStatus !== PERMIT_STATUS.PERMITTED &&
@@ -202,58 +206,30 @@ function applyPermitChoice(current, permitStatus) {
   ) {
     return current;
   }
-  const beforeCash = current.cash;
-  let next = callSim('choosePermit', [current, permitStatus, TUNE], () => {
-    const cloned = cloneState(current);
-    cloned.permitStatus = permitStatus;
-    return cloned;
-  });
-  next = cloneState(next);
+  if (!isOfficeSetup(current)) return current;
+  const next = cloneState(current);
   next.permitStatus = permitStatus;
-  const setupOpen = !next.jobStarted;
-  if (setupOpen) {
-    next.pendingPermitFee = permitStatus === PERMIT_STATUS.PERMITTED ? permitCost() : 0;
-    return next;
-  }
-  if (permitStatus === PERMIT_STATUS.PERMITTED && next.cash === beforeCash && !next.permitFeePaid) {
-    next.cash -= permitCost();
-    next.permitFeePaid = true;
-  }
+  next.hasPermit = permitStatus === PERMIT_STATUS.PERMITTED;
   return next;
 }
 
 function applySiteSafety(current, enabled) {
-  let next = callSim('setSiteSafety', [current, enabled, TUNE], () => cloneState(current));
-  next = cloneState(next);
-  next.siteSafetySetup = enabled;
-  if (!next.jobStarted) {
-    next.pendingSafetyFee = enabled ? safetyCost() : 0;
-  } else if (enabled && !next.safetyFeePaid) {
-    next.cash -= safetyCost();
-    next.safetyFeePaid = true;
-  }
+  if (!isOfficeSetup(current)) return current;
+  const next = cloneState(current);
+  next.safetyPrep = Boolean(enabled);
   return next;
 }
 
 function applyMachineTier(current, tierId) {
   const allowed = ['loudDiesel', 'standardDiesel', 'electric', 'silentElectric'];
   if (!allowed.includes(tierId)) return current;
+  if (!isOfficeSetup(current)) return current;
   const normalized = tierId === 'silentElectric' ? 'electric' : tierId;
-  let next = callSim('setMachineTier', [current, normalized, TUNE], () => cloneState(current));
-  next = cloneState(next);
-  const previous = next.machineTier || 'standardDiesel';
+  const next = cloneState(current);
   next.machineTier = normalized;
   if (next.equipment && next.equipment[0]) {
     next.equipment[0].tier = normalized;
     next.equipment[0].noiseTier = normalized;
-  }
-  if (!next.jobStarted) {
-    next.pendingMachineFee = normalized === 'electric' ? electricUpfront() : 0;
-    return next;
-  }
-  if (normalized === 'electric' && previous !== 'electric' && !next.machineFeePaid) {
-    next.cash -= electricUpfront();
-    next.machineFeePaid = true;
   }
   return next;
 }
@@ -262,8 +238,14 @@ function ensurePool(current) {
   if (Array.isArray(current.candidatePool) && current.candidatePool.length > 0) {
     return current;
   }
-  let next = callSim('generateCandidatePool', [current, TUNE], () => cloneState(current));
-  next = cloneState(next);
+  const next = cloneState(current);
+  if (typeof Sim.generateCandidatePool === 'function') {
+    next.candidatePool = Sim.generateCandidatePool(
+      TUNE,
+      Math.random,
+      Number.isFinite(next.candidatePoolGeneration) ? next.candidatePoolGeneration : 0,
+    );
+  }
   if (Array.isArray(next.candidatePool) && next.candidatePool.length > 0) return next;
   next.candidatePool = buildFallbackPool();
   return next;
@@ -291,98 +273,70 @@ function buildFallbackPool() {
 
 function applyHire(current, candidateId) {
   const pooled = ensurePool(current);
-  const beforeCash = pooled.cash;
-  let next = callSim('hireOperator', [pooled, candidateId, TUNE], () => cloneState(pooled));
-  next = cloneState(next);
-  const candidate = (pooled.candidatePool || []).find((entry) => entry.id === candidateId)
-    || (next.candidatePool || []).find((entry) => entry.id === candidateId);
-  const alreadyHired = next.operators.some((op) => op.id === candidateId && !op.quitFlag);
-  if (!alreadyHired && candidate) {
-    next.operators = [
-      ...next.operators.filter((op) => op.id !== candidate.id),
-      {
-        id: candidate.id,
-        name: candidate.name,
-        wage: candidate.wage,
-        skillHoursByMachine: { ...(candidate.skillHoursByMachine || {}) },
-        raiseStatus: RAISE_STATUS.NONE,
-        quitFlag: false,
-        tier: candidate.tier,
-        hireCost: candidate.hireCost,
-        speedMultiplier: candidate.speedMultiplier,
-      },
-    ];
-    next.candidatePool = (next.candidatePool || []).filter((entry) => entry.id !== candidateId);
-  }
-  const hired = next.operators.find((op) => op.id === candidateId) || next.operators[next.operators.length - 1];
-  if (hired && candidate) {
-    hired.tier = hired.tier || candidate.tier;
-    hired.hireCost = Number.isFinite(hired.hireCost) ? hired.hireCost : candidate.hireCost;
-    hired.speedMultiplier = Number.isFinite(hired.speedMultiplier)
-      ? hired.speedMultiplier
-      : candidate.speedMultiplier;
-  }
-  if (hired) {
-    next.activeOperatorId = hired.id;
-    if (next.equipment[0]) next.equipment[0].assignedOperatorId = hired.id;
-    const fee = firstNumber(hired.hireCost, candidate && candidate.hireCost, 0);
-    next.setupOperatorHired = true;
-    if (fee > 0 && next.cash === beforeCash && !next.jobStarted) {
-      next.pendingHireFee = fee;
-      next.pendingHireId = hired.id;
-    } else if (fee > 0 && next.cash === beforeCash) {
-      next.cash -= fee;
+  const candidate = (pooled.candidatePool || []).find((entry) => entry.id === candidateId);
+  if (!candidate) return pooled;
+
+  if (isOfficeSetup(pooled)) {
+    const next = cloneState(pooled);
+    next.pendingHireId = candidate.id;
+    next.activeOperatorId = candidate.id;
+    if (next.equipment && next.equipment[0]) {
+      next.equipment[0].assignedOperatorId = null;
     }
+    return next;
   }
-  return next;
+
+  return callSim('hireOperator', [pooled, candidateId, TUNE], () => cloneState(pooled));
 }
 
 function applyStartJob(current) {
-  let next = callSim('startJob', [current, TUNE], () => cloneState(current));
+  if (!isOfficeSetup(current)) return current;
+  if (
+    current.permitStatus !== PERMIT_STATUS.PERMITTED &&
+    current.permitStatus !== PERMIT_STATUS.UNPERMITTED
+  ) {
+    return current;
+  }
+  const candidateId = current.pendingHireId || current.activeOperatorId;
+  const candidate = (current.candidatePool || []).find((entry) => entry.id === candidateId);
+  if (!candidate) return current;
+
+  const noiseTier = current.machineTier
+    || (current.equipment && current.equipment[0] && current.equipment[0].noiseTier)
+    || 'standardDiesel';
+  let next = callSim(
+    'setupJob',
+    [
+      current,
+      {
+        permit: current.permitStatus === PERMIT_STATUS.PERMITTED,
+        safetyPrep: Boolean(current.safetyPrep),
+        noiseTier,
+        candidateId: candidate.id,
+      },
+      TUNE,
+    ],
+    () => cloneState(current),
+  );
   next = cloneState(next);
-  if (next.permitStatus === PERMIT_STATUS.UNDECIDED) return current;
-
-  const hiredActive = next.operators.find((op) => op.id === next.activeOperatorId && !op.quitFlag);
-  if (!hiredActive) return current;
-
-  if (!next.permitFeePaid && next.permitStatus === PERMIT_STATUS.PERMITTED) {
-    const fee = firstNumber(next.pendingPermitFee, permitCost());
-    next.cash -= fee;
-    next.permitFeePaid = true;
-  }
-  if (next.siteSafetySetup && !next.safetyFeePaid) {
-    next.cash -= firstNumber(next.pendingSafetyFee, safetyCost());
-    next.safetyFeePaid = true;
-  }
-  const tier = next.machineTier || 'standardDiesel';
-  if (tier === 'electric' && !next.machineFeePaid) {
-    next.cash -= firstNumber(next.pendingMachineFee, electricUpfront());
-    next.machineFeePaid = true;
-  }
-  if (next.pendingHireFee && !next.hireFeePaid) {
-    next.cash -= next.pendingHireFee;
-    next.hireFeePaid = true;
-  }
+  next.pendingHireId = null;
   next.pendingPermitFee = 0;
   next.pendingSafetyFee = 0;
   next.pendingMachineFee = 0;
   next.pendingHireFee = 0;
-  next.jobStarted = true;
-  next.jobStatus = JOB_STATUS.RUNNING;
-  if (!next.machineTier) next.machineTier = 'standardDiesel';
-  if (next.equipment[0] && hiredActive) {
-    next.equipment[0].assignedOperatorId = hiredActive.id;
+  next.machineTier = noiseTier === 'silentElectric' ? 'electric' : noiseTier;
+  if (next.jobSetupComplete) {
+    next.eventLog = [
+      ...(next.eventLog || []),
+      {
+        id: `job-start-${Date.now()}`,
+        at: Date.now(),
+        day: next.day,
+        type: 'jobStart',
+        message: 'Job 01 started. Oak Creek House Pad is open for work.',
+      },
+    ];
   }
-  next.eventLog = [
-    ...(next.eventLog || []),
-    {
-      id: `job-start-${Date.now()}`,
-      at: Date.now(),
-      day: next.day,
-      type: 'jobStart',
-      message: 'Job 01 started. Oak Creek House Pad is open for work.',
-    },
-  ];
   return next;
 }
 
@@ -436,11 +390,11 @@ function applyInboxChoice(current, inboxItemId, choiceId) {
 
   if (next.cash <= firstNumber(TUNE.neighborEncounter && TUNE.neighborEncounter.bankruptcyThreshold, 0)
     && next.jobStatus === JOB_STATUS.RUNNING
-    && current.jobStarted) {
+    && next.jobSetupComplete) {
     next.jobStatus = JOB_STATUS.FAILED;
     next.jobAutopsy = next.jobAutopsy || {
       reason: 'Cash hit $0 or below after a site cost.',
-      topHits: [{ label: item.title, amount: Math.max(0, beforeCash - next.cash) }],
+      topCostHits: [{ label: item.title, amount: Math.max(0, beforeCash - next.cash) }],
     };
   }
   return next;
@@ -454,20 +408,20 @@ function labelForChoice(item, choiceId) {
 function applyRetry(current) {
   let next = callSim('retryJob', [current, TUNE], () => createInitialState(Date.now(), TUNE));
   next = cloneState(next);
-  next.jobStarted = false;
-  next.permitStatus = PERMIT_STATUS.UNDECIDED;
-  next.siteSafetySetup = false;
-  next.machineTier = 'standardDiesel';
+  next.pendingHireId = null;
+  next.pendingHireFee = 0;
+  next.pendingPermitFee = 0;
+  next.pendingSafetyFee = 0;
+  next.pendingMachineFee = 0;
   next.permitFeePaid = false;
   next.safetyFeePaid = false;
   next.machineFeePaid = false;
   next.hireFeePaid = false;
   next.setupOperatorHired = false;
-  next.pendingHireId = null;
-  next.pendingHireFee = 0;
+  next.jobStarted = false;
+  next.siteSafetySetup = false;
   next.jobAutopsy = null;
   next.winSummary = null;
-  next.candidatePool = [];
   return ensurePool(next);
 }
 
@@ -480,12 +434,16 @@ function boot() {
   } else {
     state = createInitialState(Date.now(), TUNE);
   }
-  if (typeof state.jobStarted !== 'boolean') {
-    state.jobStarted = state.permitStatus !== PERMIT_STATUS.UNDECIDED;
+  if (!state.machineTier) {
+    state.machineTier = (state.equipment && state.equipment[0] && state.equipment[0].noiseTier) || 'standardDiesel';
   }
-  if (!state.machineTier) state.machineTier = 'standardDiesel';
-  if (typeof state.siteSafetySetup !== 'boolean') state.siteSafetySetup = false;
-  if (!state.jobStarted) {
+  if (typeof state.safetyPrep !== 'boolean') state.safetyPrep = false;
+  if (!state.jobSetupComplete) {
+    state = ensurePool(state);
+  } else if (
+    state.jobStatus === JOB_STATUS.RUNNING &&
+    !(state.operators || []).some((op) => !op.quitFlag)
+  ) {
     state = ensurePool(state);
   }
   persist();
@@ -507,12 +465,15 @@ function onTick() {
   const now = performance.now();
   const delta = Math.max(0, now - lastLoopAt);
   lastLoopAt = now;
-  if (state.jobStatus !== JOB_STATUS.RUNNING || !state.jobStarted) {
+  if (state.jobStatus !== JOB_STATUS.RUNNING || !state.jobSetupComplete) {
     persist();
     renderUI(state);
     return;
   }
   state = callSim('tick', [state, delta * state.speedMultiplier, TUNE], () => state);
+  if (!(state.operators || []).some((op) => !op.quitFlag)) {
+    state = ensurePool(state);
+  }
   persist();
   renderUI(state);
 }
