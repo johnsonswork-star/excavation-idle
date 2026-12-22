@@ -30,6 +30,7 @@ import {
   getCurrentPhase,
   getPadStage,
 } from './state.js';
+import { mountJobsiteCanvas, syncJobsiteCanvas } from './jobsite-canvas.js';
 
 /** @type {HTMLElement|null} */
 let rootEl = null;
@@ -88,6 +89,8 @@ export function mountUI(root, state, actions) {
   root.appendChild(buildShell());
   bindControls();
   loadArtManifest();
+  const canvasHost = root.querySelector('[data-jobsite="art"]');
+  if (canvasHost) mountJobsiteCanvas(canvasHost);
   renderUI(state);
 }
 
@@ -103,8 +106,11 @@ export function renderUI(state) {
   const setupOpen = isSetupOpen(state);
   const play = rootEl.querySelector('[data-view="play"]');
   const setup = rootEl.querySelector('[data-view="setup"]');
+  const shell = rootEl.querySelector('.app-shell');
   if (play) play.hidden = setupOpen;
   if (setup) setup.hidden = !setupOpen;
+  if (shell) shell.classList.toggle('office-mode', setupOpen);
+  if (!setupOpen) closeDossier();
 
   renderHud(state);
   renderSetup(state);
@@ -184,14 +190,16 @@ function renderSetup(state) {
     button.setAttribute('aria-pressed', state.permitStatus === value ? 'true' : 'false');
   });
 
-  const safety = rootEl.querySelector('[data-action="site-safety"]');
-  if (safety) {
+  rootEl.querySelectorAll('[data-action="site-safety"]').forEach((safety) => {
     const safetyOn = Boolean(state.safetyPrep);
     safety.setAttribute('aria-pressed', safetyOn ? 'true' : 'false');
-    safety.textContent = safetyOn
-      ? `Site Safety Setup on (${formatCash(safetyCost())})`
-      : `Site Safety Setup (${formatCash(safetyCost())} cones and signage)`;
-  }
+    const label = safety.querySelector('[data-setup="safety-label"]');
+    if (label) {
+      label.textContent = safetyOn
+        ? `Site Safety Setup on (${formatCash(safetyCost())})`
+        : `Site Safety Setup (${formatCash(safetyCost())})`;
+    }
+  });
 
   const tier = machineTierId(state);
   rootEl.querySelectorAll('[data-machine]').forEach((button) => {
@@ -199,30 +207,47 @@ function renderSetup(state) {
   });
 
   setText('[data-setup="permit-cost"]', formatCash(permitCost()));
-  setText('[data-setup="safety-cost"]', formatCash(safetyCost()));
+  rootEl.querySelectorAll('[data-setup="safety-cost"]').forEach((el) => {
+    el.textContent = formatCash(safetyCost());
+  });
 
   const machines = machineCatalog();
   Object.keys(machines).forEach((id) => {
     const info = machines[id];
-    setText(`[data-machine-meta="${id}"]`, machineMeta(info));
+    rootEl.querySelectorAll(`[data-machine-meta="${id}"]`).forEach((el) => {
+      el.textContent = machineMeta(info);
+    });
   });
 
   renderCandidatePool(state, '[data-setup="pool"]');
+  renderBoardSelections(state);
+  paintSetupArt();
 
   const startBtn = rootEl.querySelector('[data-action="start-job"]');
   if (startBtn) {
     const ready = canStartJob(state);
     startBtn.disabled = !ready;
-    startBtn.textContent = ready ? 'Start Job 01' : startBlockReason(state);
+    if (ready) {
+      startBtn.innerHTML = '<span class="stamp-kicker">MOBILIZE</span><span class="stamp-title">START JOB 01</span>';
+    } else {
+      startBtn.textContent = startBlockReason(state);
+    }
   }
 
   const upfront = setupUpfront(state);
+  const remaining = (Number.isFinite(state.cash) ? state.cash : 0) - upfront;
   setText('[data-setup="upfront"]', `Upfront due at start: ${formatCash(upfront)}`);
+  setText('[data-setup="cash-left"]', `Cash left after lock-in: ${formatCash(remaining)}`);
+  setText('[data-setup="payout"]', formatCash(firstNumber(TUNE.payoutTotal, TUNE.PAYOUT_TOTAL, 3800)));
+  setText('[data-setup="bonus"]', formatCash(firstNumber(TUNE.onTimeBonus, TUNE.ON_TIME_BONUS, 400)));
+  setText('[data-setup="office-cash"]', formatCash(state.cash));
 }
 
 function renderCandidatePool(state, selector) {
-  const host = rootEl.querySelector(selector);
-  if (!host) return;
+  const hosts = selector === '[data-setup="pool"]'
+    ? Array.from(rootEl.querySelectorAll(selector))
+    : [rootEl.querySelector(selector)].filter(Boolean);
+  if (hosts.length === 0) return;
   const pool = candidateList(state);
   const hiredId = state.pendingHireId || state.activeOperatorId;
   const sig = JSON.stringify({
@@ -230,31 +255,54 @@ function renderCandidatePool(state, selector) {
     hiredId,
     cash: state.cash,
     view: selector,
+    hosts: hosts.length,
   });
-  if (selector === '[data-setup="pool"]' && sig === lastPoolSig && host.childElementCount > 0) {
-    host.querySelectorAll('[data-hire]').forEach((button) => {
-      button.setAttribute('aria-pressed', button.getAttribute('data-hire') === hiredId ? 'true' : 'false');
+  const setupReady = selector === '[data-setup="pool"]'
+    && sig === lastPoolSig
+    && hosts.every((host) => host.childElementCount > 0);
+  if (setupReady) {
+    hosts.forEach((host) => {
+      host.querySelectorAll('[data-hire]').forEach((button) => {
+        button.setAttribute('aria-pressed', button.getAttribute('data-hire') === hiredId ? 'true' : 'false');
+      });
     });
+    paintSetupArt();
     return;
   }
   if (selector === '[data-setup="pool"]') lastPoolSig = sig;
 
-  host.innerHTML = '';
-  pool.forEach((candidate) => {
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = 'choice-card';
-    card.dataset.hire = candidate.id;
-    card.setAttribute('aria-pressed', hiredId === candidate.id ? 'true' : 'false');
-    const tier = operatorTierInfo(candidate.tier);
-    card.innerHTML = `
-      <span class="choice-title">${escapeHtml(candidate.name)}</span>
-      <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
-      <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
-      <span class="choice-meta">${formatSpeed(candidate.speedMultiplier)} speed, ${escapeHtml(tier.risk)}</span>
-    `;
-    host.appendChild(card);
+  hosts.forEach((host) => {
+    host.innerHTML = '';
+    pool.forEach((candidate, index) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = selector === '[data-setup="pool"]' ? 'choice-card polaroid-card' : 'choice-card';
+      card.dataset.hire = candidate.id;
+      card.dataset.tilt = String((index % 3) - 1);
+      card.setAttribute('aria-pressed', hiredId === candidate.id ? 'true' : 'false');
+      const tier = operatorTierInfo(candidate.tier);
+      if (selector === '[data-setup="pool"]') {
+        card.innerHTML = `
+          <span class="pushpin" aria-hidden="true"></span>
+          <span class="polaroid-photo" data-setup-art="operator"></span>
+          <span class="choice-title">${escapeHtml(candidate.name)}</span>
+          <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
+          <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
+          <span class="choice-meta">${formatSpeed(candidate.speedMultiplier)} speed</span>
+          <span class="scribble-note">${escapeHtml(tier.risk)}</span>
+        `;
+      } else {
+        card.innerHTML = `
+          <span class="choice-title">${escapeHtml(candidate.name)}</span>
+          <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
+          <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
+          <span class="choice-meta">${formatSpeed(candidate.speedMultiplier)} speed, ${escapeHtml(tier.risk)}</span>
+        `;
+      }
+      host.appendChild(card);
+    });
   });
+  paintSetupArt();
 }
 
 function renderJobsite(state) {
@@ -382,6 +430,8 @@ function renderInbox(state) {
   }
 
   const log = Array.isArray(state.eventLog) ? state.eventLog.slice().reverse() : [];
+  const latest = log[0];
+  setText('[data-inbox="ticker"]', latest ? latest.message : 'No shift notes yet.');
   const logSig = JSON.stringify(log.map((entry) => [entry.id, entry.message]));
   if (logHost && logSig !== lastLogSig) {
     lastLogSig = logSig;
@@ -518,55 +568,190 @@ function buildShell() {
       <button type="button" class="btn btn-away" data-action="away-policy" aria-pressed="false">Play It Safe</button>
     </header>
 
-    <section class="panel setup-panel" data-view="setup" aria-label="The Office">
-      <h2>The Office</h2>
-      <p class="panel-note">Home base for Job 01. Configure the job here before Day 1 starts.</p>
+    <section class="office-board" data-view="setup" aria-label="The Office">
+      <div class="board-frame">
+        <span class="frame-screw screw-tl" aria-hidden="true"></span>
+        <span class="frame-screw screw-tr" aria-hidden="true"></span>
+        <span class="frame-screw screw-bl" aria-hidden="true"></span>
+        <span class="frame-screw screw-br" aria-hidden="true"></span>
+        <div class="board-surface">
+          <header class="board-head">
+            <p class="marker-kicker">North Texas Dirtwork Co.</p>
+            <h2>The Office: Job 01 Planning Board</h2>
+            <p class="board-cash">Cash on hand <strong data-setup="office-cash">$2,500</strong></p>
+          </header>
+          <svg class="board-arrows" viewBox="0 0 640 420" aria-hidden="true">
+            <path d="M150 78 C 210 70, 250 92, 300 118" fill="none" stroke="#8a2a22" stroke-width="2.2" stroke-dasharray="5 4"/>
+            <path d="M300 118 l-10 -2 l6 8" fill="none" stroke="#8a2a22" stroke-width="2"/>
+            <path d="M340 210 C 300 250, 250 268, 210 300" fill="none" stroke="#2a241c" stroke-width="2" stroke-dasharray="4 5"/>
+            <path d="M210 300 l8 -8 l-10 -1" fill="none" stroke="#2a241c" stroke-width="2"/>
+          </svg>
 
-      <h3>Permit choice</h3>
-      <div class="choice-grid">
-        <button type="button" class="choice-card" data-permit="permitted" aria-pressed="false">
-          <span class="choice-title">Pull Permit</span>
-          <span class="choice-meta"><span data-setup="permit-cost">$250</span>, lower inspector risk</span>
-        </button>
-        <button type="button" class="choice-card" data-permit="unpermitted" aria-pressed="false">
-          <span class="choice-title">Skip Permit</span>
-          <span class="choice-meta">$0, higher risk</span>
-        </button>
+          <article class="pin-card blueprint-slip board-brief">
+            <span class="tape tape-left" aria-hidden="true"></span>
+            <span class="pushpin" aria-hidden="true"></span>
+            <p class="zone-label">Job Brief</p>
+            <div class="brief-photo" data-setup-art="pad"></div>
+            <h3>Oak Creek House Pad</h3>
+            <p class="type-line">Target payout <span data-setup="payout">$3,800</span></p>
+            <p class="type-line">On-time bonus <span data-setup="bonus">$400</span></p>
+            <ol class="phase-notes">
+              <li>Mobilize Equipment</li>
+              <li>Excavate / Dig Pad</li>
+              <li>Haul in Base Material</li>
+              <li>Compact / Pack Material</li>
+            </ol>
+          </article>
+
+          <div class="board-phone">
+            <article class="pin-card slot-card" data-slot="permit">
+              <span class="pushpin" aria-hidden="true"></span>
+              <p class="zone-label">Permit and Safety</p>
+              <button type="button" class="slot-face" data-open-dossier="permit">
+                <span data-slot-preview="permit">No permit pinned yet</span>
+              </button>
+              <div class="cycle-row">
+                <button type="button" class="cycle-btn" data-cycle="permit-prev">Prev</button>
+                <button type="button" class="cycle-btn" data-cycle="permit-next">Flip</button>
+              </div>
+              <button type="button" class="safety-mini" data-action="site-safety" aria-pressed="false">
+                <span data-setup="safety-label">Site Safety Setup ($75)</span>
+              </button>
+            </article>
+            <article class="pin-card slot-card" data-slot="machine">
+              <span class="pushpin pin-black" aria-hidden="true"></span>
+              <p class="zone-label">Machine</p>
+              <button type="button" class="slot-face" data-open-dossier="machine">
+                <span class="slot-art" data-setup-art="machine"></span>
+                <span data-slot-preview="machine">Standard Diesel</span>
+              </button>
+              <div class="cycle-row">
+                <button type="button" class="cycle-btn" data-cycle="machine-prev">Prev</button>
+                <button type="button" class="cycle-btn" data-cycle="machine-next">Flip</button>
+              </div>
+            </article>
+            <article class="pin-card slot-card slot-crew" data-slot="crew">
+              <span class="pushpin" aria-hidden="true"></span>
+              <p class="zone-label">Crew</p>
+              <button type="button" class="slot-face" data-open-dossier="crew">
+                <span class="slot-art" data-setup-art="operator"></span>
+                <span data-slot-preview="crew">No operator pinned</span>
+              </button>
+              <div class="cycle-row">
+                <button type="button" class="cycle-btn" data-cycle="crew-prev">Prev</button>
+                <button type="button" class="cycle-btn" data-cycle="crew-next">Flip</button>
+              </div>
+            </article>
+          </div>
+
+          <div class="board-wall">
+            <section class="wall-zone">
+              <p class="zone-label">Permit and Safety</p>
+              <button type="button" class="pin-card permit-slip" data-permit="permitted" aria-pressed="false">
+                <span class="pushpin" aria-hidden="true"></span>
+                <span class="stamp-permit">PERMITTED</span>
+                <span class="choice-title">Municipal Permit</span>
+                <span class="choice-meta"><span data-setup="permit-cost">$250</span>, lower inspector risk</span>
+              </button>
+              <button type="button" class="pin-card sticky-note" data-permit="unpermitted" aria-pressed="false">
+                <span class="tape tape-top" aria-hidden="true"></span>
+                <span class="choice-title">FLY-BY-NIGHT</span>
+                <span class="choice-meta">SKIP PERMIT $0</span>
+              </button>
+              <button type="button" class="pin-card safety-slip" data-action="site-safety" aria-pressed="false">
+                <span class="tape tape-left" aria-hidden="true"></span>
+                <span class="choice-title">Site Safety Setup</span>
+                <span class="choice-meta"><span data-setup="safety-label">Site Safety Setup ($75)</span></span>
+                <span class="scribble-note">cones, signs, silt fence check</span>
+              </button>
+            </section>
+            <section class="wall-zone">
+              <p class="zone-label">Machine Rental</p>
+              <button type="button" class="pin-card rental-tag" data-machine="loudDiesel" aria-pressed="false">
+                <span class="punch-hole" aria-hidden="true"></span>
+                <span class="choice-title">Loud Cheap Diesel</span>
+                <span class="choice-meta" data-machine-meta="loudDiesel">$8/hr, high noise</span>
+              </button>
+              <button type="button" class="pin-card rental-tag" data-machine="standardDiesel" aria-pressed="true">
+                <span class="punch-hole" aria-hidden="true"></span>
+                <span class="slot-art" data-setup-art="machine"></span>
+                <span class="choice-title">Standard Diesel</span>
+                <span class="choice-meta" data-machine-meta="standardDiesel">$11/hr, default</span>
+              </button>
+              <button type="button" class="pin-card rental-tag" data-machine="electric" aria-pressed="false">
+                <span class="punch-hole" aria-hidden="true"></span>
+                <span class="choice-title">Silent Electric</span>
+                <span class="choice-meta" data-machine-meta="electric">$5/hr + $350 upfront</span>
+              </button>
+            </section>
+            <section class="wall-zone wall-crew">
+              <p class="zone-label">Crew Dossiers</p>
+              <div class="choice-grid polaroid-row" data-setup="pool"></div>
+            </section>
+          </div>
+
+          <div class="board-footer">
+            <p class="type-line" data-setup="upfront">Upfront due at start: $0</p>
+            <p class="type-line" data-setup="cash-left">Cash left after lock-in: $2,500</p>
+            <button type="button" class="mobilize-stamp" data-action="start-job">Choose a permit option</button>
+            <article class="manila-folder" data-office="upgrades">
+              <span class="folder-tab">Upgrades: Coming Soon</span>
+            </article>
+          </div>
+          <div class="marker-tray" aria-hidden="true">
+            <span class="marker marker-black"></span>
+            <span class="marker marker-red"></span>
+            <span class="marker marker-blue"></span>
+          </div>
+        </div>
       </div>
-      <button type="button" class="btn btn-block" data-action="site-safety" aria-pressed="false">
-        Site Safety Setup (<span data-setup="safety-cost">$75</span> cones and signage)
-      </button>
 
-      <h3>Machine tier</h3>
-      <div class="choice-grid choice-grid-3">
-        <button type="button" class="choice-card" data-machine="loudDiesel" aria-pressed="false">
-          <span class="choice-title">Loud Cheap Diesel</span>
-          <span class="choice-meta" data-machine-meta="loudDiesel">$8/hr, high noise</span>
-        </button>
-        <button type="button" class="choice-card" data-machine="standardDiesel" aria-pressed="true">
-          <span class="choice-title">Standard Diesel</span>
-          <span class="choice-meta" data-machine-meta="standardDiesel">$11/hr, default</span>
-        </button>
-        <button type="button" class="choice-card" data-machine="electric" aria-pressed="false">
-          <span class="choice-title">Silent Electric</span>
-          <span class="choice-meta" data-machine-meta="electric">$5/hr + $350 upfront</span>
-        </button>
+      <div class="dossier-layer" data-dossier-layer hidden>
+        <div class="dossier-sheet" role="dialog" aria-modal="true" aria-label="Pinned dossier">
+          <button type="button" class="cycle-btn dossier-close" data-close-dossier>Close</button>
+          <div data-dossier-panel="permit" hidden>
+            <p class="zone-label">Permit and Safety</p>
+            <button type="button" class="pin-card permit-slip" data-permit="permitted" aria-pressed="false">
+              <span class="stamp-permit">PERMITTED</span>
+              <span class="choice-title">Municipal Permit</span>
+              <span class="choice-meta">$250, lower inspector risk</span>
+            </button>
+            <button type="button" class="pin-card sticky-note" data-permit="unpermitted" aria-pressed="false">
+              <span class="choice-title">FLY-BY-NIGHT</span>
+              <span class="choice-meta">SKIP PERMIT $0</span>
+            </button>
+            <button type="button" class="pin-card safety-slip" data-action="site-safety" aria-pressed="false">
+              <span class="choice-title">Site Safety Setup ($75)</span>
+              <span class="scribble-note">Masking-taped checklist: cones and signage</span>
+            </button>
+          </div>
+          <div data-dossier-panel="machine" hidden>
+            <p class="zone-label">Machine Rental</p>
+            <button type="button" class="pin-card rental-tag" data-machine="loudDiesel" aria-pressed="false">
+              <span class="choice-title">Loud Cheap Diesel</span>
+              <span class="choice-meta" data-machine-meta="loudDiesel">$8/hr, high noise</span>
+            </button>
+            <button type="button" class="pin-card rental-tag" data-machine="standardDiesel" aria-pressed="true">
+              <span class="choice-title">Standard Diesel</span>
+              <span class="choice-meta" data-machine-meta="standardDiesel">$11/hr, default</span>
+            </button>
+            <button type="button" class="pin-card rental-tag" data-machine="electric" aria-pressed="false">
+              <span class="choice-title">Silent Electric</span>
+              <span class="choice-meta" data-machine-meta="electric">$5/hr + $350 upfront</span>
+            </button>
+          </div>
+          <div data-dossier-panel="crew" hidden>
+            <p class="zone-label">Crew Dossiers</p>
+            <div class="choice-grid polaroid-row" data-setup="pool"></div>
+          </div>
+        </div>
       </div>
-
-      <h3>Operator hiring pool</h3>
-      <div class="choice-grid" data-setup="pool"></div>
-      <p class="panel-note" data-setup="upfront">Upfront due at start: $0</p>
-      <button type="button" class="btn btn-block btn-primary" data-action="start-job">Start Job 01</button>
-      <article class="upgrade-card" data-office="upgrades">
-        <h3>Upgrades (Coming Soon)</h3>
-        <p class="panel-note">Office upgrades will be available here after Job 01.</p>
-      </article>
     </section>
 
     <div data-view="play">
-      <main class="panel jobsite-panel" aria-label="Jobsite">
+      <main class="jobsite-hero" aria-label="Jobsite">
         <div class="jobsite-head">
-          <h2>Jobsite</h2>
+          <h2>Oak Creek Jobsite</h2>
           <p data-jobsite="stage">Stage 0 Raw Lot</p>
         </div>
         <div class="jobsite-art" data-jobsite="art"></div>
@@ -619,8 +804,14 @@ function buildShell() {
       <section class="panel inbox-panel" aria-label="Site Inbox">
         <h2>${iconInbox()} Site Inbox</h2>
         <div data-inbox="list"></div>
-        <h3>Shift Summary</h3>
-        <div data-inbox="log"></div>
+        <div class="log-ticker">
+          <p data-inbox="ticker">No shift notes yet.</p>
+          <button type="button" class="btn btn-secondary" data-action="toggle-log" aria-expanded="false">Shift log</button>
+        </div>
+        <div class="log-drawer" data-inbox="drawer" hidden>
+          <h3>Shift Summary</h3>
+          <div data-inbox="log"></div>
+        </div>
       </section>
     </div>
 
@@ -700,8 +891,30 @@ function bindControls() {
       boundActions.setAwayPolicy(next);
       return;
     }
+    if (target.dataset.openDossier) {
+      openDossier(target.dataset.openDossier);
+      return;
+    }
+    if (target.dataset.closeDossier) {
+      closeDossier();
+      return;
+    }
+    if (target.dataset.cycle) {
+      cycleBoardChoice(target.dataset.cycle);
+      return;
+    }
+    if (target.dataset.action === 'toggle-log') {
+      const drawer = rootEl.querySelector('[data-inbox="drawer"]');
+      if (drawer) {
+        const open = drawer.hidden;
+        drawer.hidden = !open;
+        target.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+      return;
+    }
     if (target.dataset.permit) {
       boundActions.choosePermit(target.dataset.permit);
+      closeDossier();
       return;
     }
     if (target.dataset.action === 'site-safety') {
@@ -711,10 +924,12 @@ function bindControls() {
     }
     if (target.dataset.machine) {
       if (boundActions.setMachineTier) boundActions.setMachineTier(target.dataset.machine);
+      closeDossier();
       return;
     }
     if (target.dataset.hire) {
       if (boundActions.hireOperator) boundActions.hireOperator(target.dataset.hire);
+      closeDossier();
       return;
     }
     if (target.dataset.action === 'start-job') {
@@ -765,6 +980,99 @@ function currentState() {
   return window.__ei && typeof window.__ei.getState === 'function' ? window.__ei.getState() : null;
 }
 
+function openDossier(name) {
+  const layer = rootEl.querySelector('[data-dossier-layer]');
+  if (!layer) return;
+  layer.hidden = false;
+  layer.querySelectorAll('[data-dossier-panel]').forEach((panel) => {
+    panel.hidden = panel.getAttribute('data-dossier-panel') !== name;
+  });
+}
+
+function closeDossier() {
+  if (!rootEl) return;
+  const layer = rootEl.querySelector('[data-dossier-layer]');
+  if (layer) layer.hidden = true;
+}
+
+function cycleBoardChoice(kind) {
+  const state = currentState();
+  if (!state || !boundActions) return;
+  if (kind === 'permit-next' || kind === 'permit-prev') {
+    const next = state.permitStatus === PERMIT_STATUS.PERMITTED
+      ? PERMIT_STATUS.UNPERMITTED
+      : PERMIT_STATUS.PERMITTED;
+    boundActions.choosePermit(next);
+    return;
+  }
+  if (kind === 'machine-next' || kind === 'machine-prev') {
+    const order = ['loudDiesel', 'standardDiesel', 'electric'];
+    const current = machineTierId(state);
+    const index = Math.max(0, order.indexOf(current));
+    const delta = kind === 'machine-prev' ? -1 : 1;
+    const next = order[(index + delta + order.length) % order.length];
+    if (boundActions.setMachineTier) boundActions.setMachineTier(next);
+    return;
+  }
+  if (kind === 'crew-next' || kind === 'crew-prev') {
+    const pool = candidateList(state);
+    if (pool.length === 0) return;
+    const hiredId = state.pendingHireId || state.activeOperatorId;
+    const index = Math.max(0, pool.findIndex((entry) => entry.id === hiredId));
+    const delta = kind === 'crew-prev' ? -1 : 1;
+    const next = pool[(index + delta + pool.length) % pool.length];
+    if (boundActions.hireOperator) boundActions.hireOperator(next.id);
+  }
+}
+
+function renderBoardSelections(state) {
+  const permitText = state.permitStatus === PERMIT_STATUS.PERMITTED
+    ? `Municipal permit ${formatCash(permitCost())}`
+    : state.permitStatus === PERMIT_STATUS.UNPERMITTED
+      ? 'Fly-by-night: skip permit $0'
+      : 'Tap to pin a permit slip';
+  setText('[data-slot-preview="permit"]', permitText);
+
+  const tier = machineCatalog()[machineTierId(state)];
+  setText('[data-slot-preview="machine"]', tier ? `${tier.name}, ${formatCash(tier.hourly)}/hr` : 'Standard Diesel');
+
+  const hiredId = state.pendingHireId || state.activeOperatorId;
+  const hired = candidateList(state).find((entry) => entry.id === hiredId);
+  if (hired) {
+    const info = operatorTierInfo(hired.tier);
+    setText(
+      '[data-slot-preview="crew"]',
+      `${hired.name}, ${info.label}, ${formatCash(hired.wage)}/hr`,
+    );
+  } else {
+    setText('[data-slot-preview="crew"]', 'Tap to pin an operator');
+  }
+}
+
+function paintSetupArt() {
+  if (!rootEl) return;
+  const pad = artAsset('pad.stage0');
+  const machine = artAsset('machine.skidSteer');
+  const operator = artAsset('crew.operator');
+  rootEl.querySelectorAll('[data-setup-art="pad"]').forEach((host) => {
+    const key = pad && pad.path ? pad.path : '';
+    if (!key || host.dataset.ready === key) return;
+    host.innerHTML = `<img src="${escapeHtml(pad.path)}" alt="${escapeHtml(pad.alt || 'Oak Creek lot')}" />`;
+    host.dataset.ready = key;
+  });
+  rootEl.querySelectorAll('[data-setup-art="machine"]').forEach((host) => {
+    const key = machine && machine.path ? machine.path : '';
+    if (!key || host.dataset.ready === key) return;
+    host.innerHTML = `<img src="${escapeHtml(machine.path)}" alt="${escapeHtml(machine.alt || 'Skid steer')}" />`;
+    host.dataset.ready = key;
+  });
+  rootEl.querySelectorAll('[data-setup-art="operator"]').forEach((host) => {
+    host.innerHTML = operator && operator.path
+      ? `<img src="${escapeHtml(operator.path)}" alt="${escapeHtml(operator.alt || 'Operator')}" />`
+      : '';
+  });
+}
+
 function loadArtManifest() {
   fetch('art/manifest.json')
     .then((response) => (response.ok ? response.json() : null))
@@ -775,6 +1083,7 @@ function loadArtManifest() {
         const stage = Number(rootEl.querySelector('[data-jobsite="art"]')?.dataset.stage || 0);
         paintJobsite(stage, currentState());
         paintCrewArt();
+        paintSetupArt();
       }
     })
     .catch(() => {
@@ -786,36 +1095,10 @@ function paintJobsite(stage, state) {
   if (!rootEl) return;
   const host = rootEl.querySelector('[data-jobsite="art"]');
   if (!host) return;
-  const assigned = state && state.equipment && state.equipment[0]
-    ? Boolean(state.equipment[0].assignedOperatorId)
-    : false;
-  const paintKey = `${stage}:${assigned}:${artManifest ? 'art' : 'svg'}`;
-  if (host.dataset.paintKey === paintKey && lastStagePainted === stage) return;
   host.dataset.stage = String(stage);
-  host.dataset.paintKey = paintKey;
   lastStagePainted = stage;
-
-  const key = `pad.stage${stage}`;
-  const asset = artAsset(key);
-  host.innerHTML = '';
-  if (asset && asset.path) {
-    const img = document.createElement('img');
-    img.src = asset.path;
-    img.alt = asset.label || PAD_STAGE_LABELS[stage] || 'Jobsite';
-    img.addEventListener('error', () => {
-      host.innerHTML = placeholderLotSvg(stage, assigned);
-    });
-    host.appendChild(img);
-  } else {
-    host.innerHTML = placeholderLotSvg(stage, assigned);
-  }
-
-  if (!(asset && asset.path)) {
-    const overlay = document.createElement('div');
-    overlay.className = 'jobsite-overlay';
-    overlay.innerHTML = skidSteerSvg() + (assigned ? operatorSvg() : '');
-    host.appendChild(overlay);
-  }
+  if (!host.querySelector('canvas')) mountJobsiteCanvas(host);
+  syncJobsiteCanvas(state || currentState());
 }
 
 function paintCrewArt() {
@@ -992,7 +1275,7 @@ function machineCatalog() {
       : firstNumber(fromTune.hourly, fromTune.costPerHr, fallback.hourly);
     catalog[id] = {
       id,
-      name: fromTune.name || fallback.name,
+      name: fallback.name || fromTune.name,
       hourly,
       upfront: firstNumber(fromTune.upfrontCost, fromTune.upfront, fallback.upfront),
       noise: fallback.noise,
