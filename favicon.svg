@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Excavation Idle">
+  <rect width="64" height="64" rx="12" fill="#3d2a1c"/>
+  <path d="M8 44h48v8H8z" fill="#c4a574"/>
+  <path d="M14 44c6-14 14-22 22-22 6 0 12 6 16 14" fill="none" stroke="#e07a2f" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="22" cy="46" r="5" fill="#2b2118"/>
+  <circle cx="44" cy="46" r="5" fill="#2b2118"/>
+</svg>

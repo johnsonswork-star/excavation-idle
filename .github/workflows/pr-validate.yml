@@ -1,0 +1,39 @@
+# Validate pull requests targeting main.
+name: PR validation
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check for em dashes
+        run: node scripts/check-emdash.mjs
+
+      - name: Stage site with SHA cache-busting
+        run: node scripts/stage-pages.mjs
+
+      - name: Verify staged output
+        run: node scripts/verify-staged.mjs
+
+      - name: Load staged page
+        run: node scripts/check-page.mjs
+
+      - name: Run pipeline tests
+        run: node --test test/pages-pipeline.test.js
+
+      - name: Run Node tests
+        run: node scripts/run-node-tests.mjs
