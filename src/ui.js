@@ -801,23 +801,10 @@ function paintJobsite(stage, state) {
     host.innerHTML = placeholderLotSvg(stage, assigned);
   }
 
-  const machineAsset = artAsset('machine.skidSteer');
-  const operatorAsset = artAsset('crew.operator');
-  if ((machineAsset && machineAsset.path) || (operatorAsset && operatorAsset.path)) {
+  if (!(asset && asset.path)) {
     const overlay = document.createElement('div');
     overlay.className = 'jobsite-overlay';
-    if (machineAsset && machineAsset.path) {
-      const img = document.createElement('img');
-      img.src = machineAsset.path;
-      img.alt = machineAsset.label || 'Skid Steer';
-      overlay.appendChild(img);
-    }
-    if (assigned && operatorAsset && operatorAsset.path) {
-      const img = document.createElement('img');
-      img.src = operatorAsset.path;
-      img.alt = operatorAsset.label || 'Operator';
-      overlay.appendChild(img);
-    }
+    overlay.innerHTML = skidSteerSvg() + (assigned ? operatorSvg() : '');
     host.appendChild(overlay);
   }
 }
@@ -826,23 +813,25 @@ function paintCrewArt() {
   if (!rootEl) return;
   const machineHost = rootEl.querySelector('[data-crew="machine-art"]');
   const operatorHost = rootEl.querySelector('[data-crew="operator-art"]');
-  if (machineHost && !machineHost.dataset.ready) {
-    const asset = artAsset('machine.skidSteer');
-    if (asset && asset.path) {
-      machineHost.innerHTML = `<img src="${escapeHtml(asset.path)}" alt="${escapeHtml(asset.label || 'Skid Steer')}" />`;
+  const machineAsset = artAsset('machine.skidSteer');
+  const operatorAsset = artAsset('crew.operator');
+  const machineKey = machineAsset && machineAsset.path ? machineAsset.path : 'svg';
+  const operatorKey = operatorAsset && operatorAsset.path ? operatorAsset.path : 'svg';
+  if (machineHost && machineHost.dataset.ready !== machineKey) {
+    if (machineAsset && machineAsset.path) {
+      machineHost.innerHTML = `<img src="${escapeHtml(machineAsset.path)}" alt="${escapeHtml(machineAsset.label || 'Skid Steer')}" />`;
     } else {
       machineHost.innerHTML = skidSteerSvg();
     }
-    machineHost.dataset.ready = '1';
+    machineHost.dataset.ready = machineKey;
   }
-  if (operatorHost && !operatorHost.dataset.ready) {
-    const asset = artAsset('crew.operator');
-    if (asset && asset.path) {
-      operatorHost.innerHTML = `<img src="${escapeHtml(asset.path)}" alt="${escapeHtml(asset.label || 'Operator')}" />`;
+  if (operatorHost && operatorHost.dataset.ready !== operatorKey) {
+    if (operatorAsset && operatorAsset.path) {
+      operatorHost.innerHTML = `<img src="${escapeHtml(operatorAsset.path)}" alt="${escapeHtml(operatorAsset.label || 'Operator')}" />`;
     } else {
       operatorHost.innerHTML = operatorSvg();
     }
-    operatorHost.dataset.ready = '1';
+    operatorHost.dataset.ready = operatorKey;
   }
 }
 
