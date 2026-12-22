@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Away policy, play it safe">
+  <title>Away policy, play it safe</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <path d="M24 9 L36 14 V24 C36 31 30 36 24 39 C18 36 12 31 12 24 V14 Z" fill="#6B9A3E" stroke="#5A3D28" stroke-width="1.7" stroke-linejoin="round"/>
+  <path d="M18.5 24 L22.2 27.8 L30 19.2" fill="none" stroke="#F6EFE2" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
