@@ -315,6 +315,13 @@ function applyHire(current, candidateId) {
     next.candidatePool = (next.candidatePool || []).filter((entry) => entry.id !== candidateId);
   }
   const hired = next.operators.find((op) => op.id === candidateId) || next.operators[next.operators.length - 1];
+  if (hired && candidate) {
+    hired.tier = hired.tier || candidate.tier;
+    hired.hireCost = Number.isFinite(hired.hireCost) ? hired.hireCost : candidate.hireCost;
+    hired.speedMultiplier = Number.isFinite(hired.speedMultiplier)
+      ? hired.speedMultiplier
+      : candidate.speedMultiplier;
+  }
   if (hired) {
     next.activeOperatorId = hired.id;
     if (next.equipment[0]) next.equipment[0].assignedOperatorId = hired.id;
