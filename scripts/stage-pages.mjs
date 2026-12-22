@@ -255,7 +255,7 @@ function rewriteJs(js, sha, filePath, siteRoot) {
   };
 
   let out = js.replace(
-    /\b((?:import|export)\s+[^'"\n;]*?\sfrom\s*)(['"])([^'"]+)\2/g,
+    /\b((?:import|export)\s+[\s\S]*?\sfrom\s*)(['"])([^'"]+)\2/g,
     (match, prefix, quote, spec) => `${prefix}${quote}${rewriteSpec(spec)}${quote}`,
   );
 

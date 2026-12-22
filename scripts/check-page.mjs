@@ -267,7 +267,7 @@ export async function checkPage(options = {}) {
         resolve();
       });
     });
-    await wait(500);
+    await wait(1500);
 
     const stampEval = await cdp.send("Runtime.evaluate", {
       expression: `document.body && document.body.innerText`,
@@ -276,6 +276,19 @@ export async function checkPage(options = {}) {
     const bodyText = stampEval.result?.value || "";
     if (!bodyText.includes(`Build ${sha}`)) {
       throw new Error(`Loaded page is missing the build stamp "Build ${sha}".`);
+    }
+
+    const appEval = await cdp.send("Runtime.evaluate", {
+      expression: `(() => {
+        const app = document.getElementById("app");
+        if (!app) return { ok: true, reason: "no app root" };
+        return { ok: app.childElementCount > 0, reason: "app root is empty" };
+      })()`,
+      returnByValue: true,
+    });
+    const appState = appEval.result?.value || { ok: true };
+    if (!appState.ok) {
+      throw new Error(`Staged page did not render the game UI: ${appState.reason}`);
     }
 
     const problems = [...consoleErrors, ...pageErrors, ...failedRequests];

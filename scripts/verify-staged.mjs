@@ -74,7 +74,7 @@ function collectCssRefs(css) {
 function collectJsRefs(js) {
   const refs = [];
   const patterns = [
-    /\b(?:import|export)\s+[^'"\n;]*?\sfrom\s*(['"])([^'"]+)\1/g,
+    /\b(?:import|export)\s+[\s\S]*?\sfrom\s*(['"])([^'"]+)\1/g,
     /\bimport\s*(['"])([^'"]+)\1/g,
     /\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g,
     /\bnew\s+URL\s*\(\s*(['"])([^'"]+)\1/g,

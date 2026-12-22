@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Assign operator control">
+  <title>Assign operator control</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <circle cx="18" cy="18" r="5.6" fill="#E0B088" stroke="#5A3D28" stroke-width="1.4"/>
+  <path d="M11.2 16 Q12.2 10.5 18 9.6 Q23.8 10.5 24.8 16" fill="#F0C84A" stroke="#5A3D28" stroke-width="1.2"/>
+  <path d="M10 34.5 C11 27 14 25 18 25 C22 25 25 27 26 34.5 Z" fill="#D4E03A" stroke="#5A3D28" stroke-width="1.4"/>
+  <path d="M30 28 h8 M34 24 v8" stroke="#F07818" stroke-width="2.3" stroke-linecap="round"/>
+</svg>

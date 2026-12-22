@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Shift clock">
+  <title>Shift clock</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <circle cx="24" cy="25" r="13" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.8"/>
+  <circle cx="24" cy="25" r="10.4" fill="none" stroke="#C4A06A" stroke-width="1.2"/>
+  <path d="M24 16.2 v1.6 M24 32.2 v1.6 M15.2 25 h1.6 M31.2 25 h1.6" stroke="#7A5A40" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M24 25 L24 17.5" stroke="#5A3D28" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M24 25 L30.2 28.2" stroke="#F07818" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="24" cy="25" r="1.6" fill="#C45A0C"/>
+  <rect x="21" y="8" width="6" height="3.2" rx="1" fill="#A67C4E" stroke="#5A3D28" stroke-width="1.1"/>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Unpermitted fly-by-night warning badge">
+  <title>Unpermitted fly-by-night warning badge</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <path d="M24 9 L38 35 H10 Z" fill="#F0C84A" stroke="#5A3D28" stroke-width="1.7" stroke-linejoin="round"/>
+  <path d="M24 13 L34.5 33 H13.5 Z" fill="#F07818"/>
+  <rect x="22.4" y="18" width="3.2" height="9" rx="1.2" fill="#F6EFE2"/>
+  <circle cx="24" cy="30.2" r="1.7" fill="#F6EFE2"/>
+</svg>

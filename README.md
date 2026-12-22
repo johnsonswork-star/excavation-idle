@@ -2,6 +2,16 @@
 
 Excavation-themed idle/incremental game.
 
+Phone-first vanilla HTML, CSS, and JS. No build step. Serve the repo root over HTTP and open `index.html`.
+
+```bash
+python3 -m http.server 8080
+```
+
+Then visit `http://localhost:8080/`.
+
+Gameplay numbers live in `src/tune.js`. Other modules read from `TUNE`.
+
 Play link (after GitHub Pages is enabled and `main` has deployed):
 https://johnsonswork-star.github.io/excavation-idle/
 
@@ -26,13 +36,11 @@ Until Pages is enabled, the deploy job will fail even if staging succeeds. This 
 The game stays vanilla HTML, CSS, and JS. There is no bundler. On each deploy or PR validation run, `scripts/stage-pages.mjs` copies the site into `_site/` and:
 
 - Appends `?v=<short_sha>` to local CSS, JS, image, and other asset references in `index.html`, `style.css`, `src/`, and `art/`.
-- Rewrites relative ES module imports in `src/` so Safari does not keep a cached copy of `tune.js`, `state.js`, `save.js`, `sim.js`, or `ui.js`.
+- Rewrites relative ES module imports in `src/`, including multiline imports, so Safari does not keep a cached copy of `tune.js`, `state.js`, `save.js`, `sim.js`, or `ui.js`.
 - Rewrites local paths in JSON files such as `art/manifest.json`.
-- Writes a visible `Build <short SHA>` label. If `#build-stamp` or `[data-build-stamp]` is present, that node is filled in. If the later scaffold omits it, the staging script injects the label.
+- Writes a visible `Build <short SHA>` label. If `#build-stamp` or `[data-build-stamp]` is present, that node is filled in. If the Level 1 page omits it, the staging script injects the label.
 
-Issue #2 can replace `index.html`, `style.css`, and add `src/` plus `art/` without changing this pipeline. Keep asset paths relative so the project site under `/excavation-idle/` keeps working.
-
-Until the scaffold lands, this repo ships a minimal phone-first placeholder page that shows the build stamp.
+Keep asset paths relative so the project site under `/excavation-idle/` keeps working.
 
 ## Local checks
 
@@ -45,7 +53,7 @@ node --test test/pages-pipeline.test.js
 node scripts/run-node-tests.mjs
 ```
 
-`run-node-tests.mjs` runs `npm test` when `package.json` has a real test script, or runs gameplay `test/`, `tests/`, and `*.test.js` files when they exist. If those tests from issue #3 are not present yet, it skips with a clear message. The Pages pipeline tests in `test/pages-pipeline.test.js` still run in PR validation.
+`run-node-tests.mjs` runs `npm test` when `package.json` has a real test script, or runs gameplay `test/`, `tests/`, and `*.test.js` files when they exist.
 
 ## Constraints
 

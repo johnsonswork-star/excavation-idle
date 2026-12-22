@@ -38,11 +38,7 @@ export function findTestFiles(root) {
     const rel = path.relative(root, file).replaceAll("\\", "/");
     if (rel.startsWith("scripts/")) return false;
     if (rel === "test/pages-pipeline.test.js") return false;
-    return (
-      rel.startsWith("test/") ||
-      rel.startsWith("tests/") ||
-      /\.test\.(?:js|mjs|cjs)$/.test(rel)
-    );
+    return /\.test\.(?:js|mjs|cjs)$/.test(rel);
   });
 }
 

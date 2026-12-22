@@ -18,15 +18,19 @@ function writeFile(root, rel, contents) {
   fs.writeFileSync(full, contents);
 }
 
-test("placeholder staging stamps CSS, favicon, and the build label", () => {
+test("repo staging stamps CSS, modules, and the build label", () => {
   const root = process.cwd();
-  const outDir = makeTempDir("pages-placeholder-");
+  const outDir = makeTempDir("pages-repo-");
   const sha = "abc1234";
   stagePages({ root, outDir, sha });
   const html = fs.readFileSync(path.join(outDir, "index.html"), "utf8");
   assert.match(html, /style\.css\?v=abc1234/);
-  assert.match(html, /favicon\.svg\?v=abc1234/);
   assert.match(html, /Build abc1234/);
+  if (fs.existsSync(path.join(root, "src/main.js"))) {
+    assert.match(html, /src\/main\.js\?v=abc1234/);
+    const main = fs.readFileSync(path.join(outDir, "src/main.js"), "utf8");
+    assert.match(main, /from ['"]\.\/tune\.js\?v=abc1234['"]/);
+  }
   verifyStaged({ root, outDir, sha });
 });
 
@@ -61,7 +65,9 @@ test("scaffold-shaped staging cache-busts modules, CSS urls, and art manifest pa
     root,
     "src/main.js",
     `import { boot } from "./ui.js";
-import { loadArt } from "./state.js";
+import {
+  loadArt,
+} from "./state.js";
 boot();
 loadArt();
 `,

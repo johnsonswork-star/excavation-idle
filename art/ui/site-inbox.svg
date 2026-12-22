@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Site Inbox clipboard tray">
+  <title>Site Inbox clipboard tray</title>
+  <rect x="2" y="2" width="44" height="44" rx="10" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.6"/>
+  <rect x="12" y="12" width="24" height="26" rx="2.5" fill="#C4A06A" stroke="#5A3D28" stroke-width="1.6"/>
+  <rect x="15" y="16" width="18" height="19" rx="1.5" fill="#F6EFE2" stroke="#5A3D28" stroke-width="1.3"/>
+  <rect x="19" y="9" width="10" height="6" rx="1.5" fill="#8A8478" stroke="#5A3D28" stroke-width="1.3"/>
+  <path d="M18 22 h12 M18 26 h12 M18 30 h8" stroke="#7A5A40" stroke-width="1.3" stroke-linecap="round"/>
+</svg>
