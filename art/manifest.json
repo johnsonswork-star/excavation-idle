@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "notes": "Stub manifest for Game Art. Paths stay null until illustrated assets land. Keys are stable for the UI.",
+  "assets": {
+    "pad.stage0": {
+      "key": "pad.stage0",
+      "label": "Stage 0 Raw Lot",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "pad.stage1": {
+      "key": "pad.stage1",
+      "label": "Stage 1 Mobilized",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "pad.stage2": {
+      "key": "pad.stage2",
+      "label": "Stage 2 Excavated",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "pad.stage3": {
+      "key": "pad.stage3",
+      "label": "Stage 3 Base Hauled",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "pad.stage4": {
+      "key": "pad.stage4",
+      "label": "Stage 4 Compacted Pad",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "machine.skidSteer": {
+      "key": "machine.skidSteer",
+      "label": "Skid Steer",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "crew.operator": {
+      "key": "crew.operator",
+      "label": "Operator",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "ui.cash": {
+      "key": "ui.cash",
+      "label": "Cash",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "ui.clock": {
+      "key": "ui.clock",
+      "label": "Clock and day",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "ui.permit.permitted": {
+      "key": "ui.permit.permitted",
+      "label": "Permit permitted",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "ui.permit.unpermitted": {
+      "key": "ui.permit.unpermitted",
+      "label": "Permit unpermitted",
+      "path": null,
+      "width": null,
+      "height": null
+    },
+    "ui.inbox": {
+      "key": "ui.inbox",
+      "label": "Site Inbox",
+      "path": null,
+      "width": null,
+      "height": null
+    }
+  }
+}
