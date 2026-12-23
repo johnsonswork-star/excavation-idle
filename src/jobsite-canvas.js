@@ -77,6 +77,10 @@ const missing = new Set();
 const patterns = {};
 let lastMachineBox = null;
 let lastTruckBox = null;
+let lastMachineBoxes = [];
+let lastParkBadge = null;
+let fleetScale = 1;
+const extraMachines = [];
 
 const machine = {
   x: 70,
@@ -232,6 +236,105 @@ function machineDrawSize(kind) {
   if (kind === 'miniExcavator') return { w: MINI_DRAW_W, h: MINI_DRAW_H };
   if (kind === 'compactDozer') return { w: DOZER_DRAW_W, h: DOZER_DRAW_H };
   return { w: SKID_DRAW_W, h: SKID_DRAW_H };
+}
+
+function scaledMachineSize(kind) {
+  const size = machineDrawSize(kind);
+  return { w: size.w * fleetScale, h: size.h * fleetScale };
+}
+
+function fleetEquipment(state) {
+  const list = Array.isArray(state && state.equipment) ? state.equipment.filter(Boolean) : [];
+  return list.length ? list : [{}];
+}
+
+function kindFromEquipment(eq, state) {
+  const id = (eq && (eq.machineId || eq.type)) || '';
+  if (id === 'miniExcavator' || (eq && eq.type === 'miniExcavator')) return 'miniExcavator';
+  if (id === 'compactDozer' || (eq && eq.type === 'compactDozer')) return 'compactDozer';
+  if (eq && (eq.noiseTier === 'electric' || eq.tier === 'electric' || eq.tier === 'silentElectric')) return 'electric';
+  if (eq && (eq.noiseTier === 'loudDiesel' || eq.tier === 'loudDiesel')) return 'loudDiesel';
+  if (eq && (eq.noiseTier || eq.tier)) return 'standardDiesel';
+  return machineKind(state || latest || {});
+}
+
+function truckLaneBox(site) {
+  return {
+    x: 0,
+    y: site.truckLaneY - TRUCK_DRAW_H * 0.82,
+    w: site.w,
+    h: TRUCK_DRAW_H + 18,
+  };
+}
+
+function computeFleetScale(count, site) {
+  if (count <= 1) return 1;
+  const pad = site.pad;
+  const truckTop = truckLaneBox(site).y - 8;
+  const usableH = Math.max(48, Math.min(pad.y + pad.h, truckTop) - pad.y - 8);
+  const usableW = Math.max(80, pad.w - 10);
+  const laneH = usableH / count;
+  const byHeight = (laneH - 5) / DOZER_DRAW_H;
+  const byWidth = (usableW * 0.62) / DOZER_DRAW_W;
+  return Math.max(0.26, Math.min(1, byHeight, byWidth));
+}
+
+function laneBand(site, count) {
+  const pad = site.pad;
+  const size = scaledMachineSize('compactDozer');
+  const truckTop = truckLaneBox(site).y - 6;
+  const top = pad.y + 4;
+  const bottom = Math.min(pad.y + pad.h - 4, truckTop);
+  const usable = Math.max(size.h + 4, bottom - top);
+  const laneH = usable / Math.max(1, count);
+  return { top, bottom: top + usable, laneH, size };
+}
+
+function laneGroundY(index, count, site) {
+  const band = laneBand(site, count);
+  const size = band.size;
+  const sliceTop = band.top + band.laneH * index;
+  const sliceBottom = sliceTop + band.laneH;
+  const y = sliceBottom - size.h * 0.24 - 2;
+  const minY = sliceTop + size.h * 0.78 + 1;
+  return Math.max(minY, Math.min(sliceBottom - 2, y));
+}
+
+function padInnerX(site, kind) {
+  const size = scaledMachineSize(kind || 'compactDozer');
+  const left = site.pad.x + size.w * 0.44 + 3;
+  const right = site.pad.x + site.pad.w - size.w * 0.58 - 3;
+  return { left, right: Math.max(left + 8, right) };
+}
+
+function staggeredLaneX(index, count, site, kind, phase) {
+  const span = padInnerX(site, kind);
+  const width = span.right - span.left;
+  const start = (index + 0.5) / Math.max(1, count);
+  const travel = (Math.sin((phase + index * 0.37) * Math.PI * 2) + 1) * 0.5;
+  const mix = start * 0.42 + travel * 0.58;
+  return span.left + width * mix;
+}
+
+function boxInsidePad(box, site) {
+  if (!box) return false;
+  const pad = site.pad;
+  return box.x >= pad.x - 1
+    && box.y >= pad.y - 1
+    && box.x + box.w <= pad.x + pad.w + 1
+    && box.y + box.h <= pad.y + pad.h + 1;
+}
+
+function hudClearanceY(site) {
+  const hud = typeof document !== 'undefined' ? document.querySelector('.play-hud') : null;
+  if (hud && canvas) {
+    const hudRect = hud.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    if (hudRect.height > 0 && canvasRect.height > 0) {
+      return Math.max(64, hudRect.bottom - canvasRect.top + 10);
+    }
+  }
+  return site.portrait ? Math.max(118, site.h * 0.18) : Math.max(96, site.h * 0.16);
 }
 
 function phaseHours() {
@@ -402,6 +505,9 @@ function stepScene(state, dt) {
   const phase = Math.max(0, Number(state.phaseIndex) || 0);
   const progress = phaseProgress(state);
   const site = layout();
+  const fleet = fleetEquipment(state);
+  const count = fleet.length;
+  fleetScale = computeFleetScale(count, site);
   sceneTime += dt * (working ? rate : 0.28);
 
   if (phase !== lastPhase) {
@@ -422,6 +528,9 @@ function stepScene(state, dt) {
     stepTruck(phase, progress, dt, rate, site);
     clampMachineToSite(site);
   }
+
+  syncFleetLanes(state, site, working, dt);
+  refreshMachineBoxes(state, site);
 
   fadeBits(tracks, dt, 0.07);
   fadeBits(dust, dt, 0.95);
@@ -450,9 +559,86 @@ function stepScene(state, dt) {
     canvas.dataset.skidBox = lastMachineBox ? boxAttr(lastMachineBox) : '';
     canvas.dataset.sprite = machineKind(state);
     canvas.dataset.truckBox = lastTruckBox ? boxAttr(lastTruckBox) : '';
-    canvas.dataset.overlap = boxesOverlap(lastMachineBox, lastTruckBox) ? 'true' : 'false';
+    canvas.dataset.overlap = lastMachineBoxes.some((box) => boxesOverlap(box, lastTruckBox)) ? 'true' : 'false';
+    canvas.dataset.machineCount = String(count);
+    canvas.dataset.machineBoxes = JSON.stringify(lastMachineBoxes.map((box) => ({
+      x: Math.round(box.x),
+      y: Math.round(box.y),
+      w: Math.round(box.w),
+      h: Math.round(box.h),
+    })));
+    canvas.dataset.machineOverlap = machineBoxesOverlap(lastMachineBoxes) ? 'true' : 'false';
+    canvas.dataset.truckLane = boxAttr(truckLaneBox(site));
+    canvas.dataset.truckLaneOverlap = lastMachineBoxes.some((box) => boxesOverlap(box, truckLaneBox(site))) ? 'true' : 'false';
+    canvas.dataset.padBox = boxAttr({ x: site.pad.x, y: site.pad.y, w: site.pad.w, h: site.pad.h });
+    canvas.dataset.machinesInPad = lastMachineBoxes.every((box) => boxInsidePad(box, site)) ? 'true' : 'false';
+    canvas.dataset.hudBottom = String(Math.round(hudClearanceY(site)));
+    canvas.dataset.parkBadge = lastParkBadge ? JSON.stringify(lastParkBadge) : '';
   }
   cueWorkSfx();
+}
+
+function syncFleetLanes(state, site, working, dt) {
+  const fleet = fleetEquipment(state);
+  const count = fleet.length;
+  while (extraMachines.length < Math.max(0, count - 1)) {
+    const index = extraMachines.length + 1;
+    const kind = kindFromEquipment(fleet[index], state);
+    extraMachines.push({
+      x: staggeredLaneX(index, count, site, kind, index * 0.21),
+      y: laneGroundY(index, count, site),
+      facing: 1,
+      phase: index * 0.21,
+    });
+  }
+  extraMachines.length = Math.max(0, count - 1);
+
+  if (count <= 1) return;
+
+  const primaryKind = kindFromEquipment(fleet[0], state);
+  const primarySpan = padInnerX(site, primaryKind);
+  machine.y = laneGroundY(0, count, site);
+  if (!working) {
+    machine.x += (staggeredLaneX(0, count, site, primaryKind, 0.12) - machine.x) * Math.min(1, dt * 3.2);
+  } else {
+    machine.x += (staggeredLaneX(0, count, site, primaryKind, sceneTime * 0.18) - machine.x) * Math.min(1, dt * 2.4);
+  }
+  machine.x = Math.max(primarySpan.left, Math.min(primarySpan.right, machine.x));
+  machine.facing = machine.facing < 0 ? -1 : 1;
+
+  extraMachines.forEach((actor, extraIndex) => {
+    const index = extraIndex + 1;
+    const kind = kindFromEquipment(fleet[index], state);
+    const span = padInnerX(site, kind);
+    actor.phase += dt * (working ? 0.22 + index * 0.03 : 0.04);
+    const targetX = staggeredLaneX(index, count, site, kind, actor.phase);
+    const targetY = laneGroundY(index, count, site);
+    actor.x += (targetX - actor.x) * Math.min(1, dt * (working ? 2.6 : 3.2));
+    actor.y += (targetY - actor.y) * Math.min(1, dt * 4);
+    actor.x = Math.max(span.left, Math.min(span.right, actor.x));
+    actor.facing = targetX >= actor.x ? 1 : -1;
+    if (Math.abs(targetX - actor.x) < 1.4) actor.facing = index % 2 === 0 ? 1 : -1;
+  });
+}
+
+function refreshMachineBoxes(state, site) {
+  const fleet = fleetEquipment(state);
+  lastMachineBoxes = fleet.map((eq, index) => {
+    const actor = index === 0 ? machine : extraMachines[index - 1] || machine;
+    return machineBoxFor(actor, kindFromEquipment(eq, state));
+  });
+  lastMachineBox = lastMachineBoxes[0] || machineBox();
+  lastTruckBox = truckBox();
+  void site;
+}
+
+function machineBoxesOverlap(boxes) {
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      if (boxesOverlap(boxes[i], boxes[j])) return true;
+    }
+  }
+  return false;
 }
 
 function cueWorkSfx() {
@@ -720,21 +906,32 @@ function near(x, y, tx, ty, r) {
 }
 
 function clampMachineToSite(site) {
-  machine.x = Math.max(52, Math.min(site.w - 52, machine.x));
-  machine.y = Math.max(site.lotTop + 48, Math.min(site.h - 36, machine.y));
+  const count = fleetEquipment(latest || {}).length;
+  if (count > 1) {
+    const span = padInnerX(site, machineKind(latest || {}));
+    machine.x = Math.max(span.left, Math.min(span.right, machine.x));
+    machine.y = laneGroundY(0, count, site);
+  } else {
+    machine.x = Math.max(52, Math.min(site.w - 52, machine.x));
+    machine.y = Math.max(site.lotTop + 48, Math.min(site.h - 36, machine.y));
+  }
   machine.facing = machine.facing < 0 ? -1 : 1;
   truck.facing = 1;
   separateVehicles(site);
 }
 
-function machineBox() {
-  const size = machineDrawSize(machineKind(latest || {}));
+function machineBoxFor(actor, kind) {
+  const size = scaledMachineSize(kind);
   return {
-    x: machine.x - size.w * 0.42,
-    y: machine.y - size.h * 0.78,
+    x: actor.x - size.w * 0.42,
+    y: actor.y - size.h * 0.78,
     w: size.w,
     h: size.h,
   };
+}
+
+function machineBox() {
+  return machineBoxFor(machine, machineKind(latest || {}));
 }
 
 function truckBox() {
@@ -758,6 +955,11 @@ function boxAttr(box) {
 
 function separateVehicles(site) {
   if (!truckOnSite(site)) return;
+  const count = fleetEquipment(latest || {}).length;
+  if (count > 1) {
+    machine.y = laneGroundY(0, count, site);
+    return;
+  }
   const gap = 10;
   let guard = 0;
   while (boxesOverlap(machineBox(), truckBox()) && guard < 24) {
@@ -959,8 +1161,12 @@ function drawScene(state) {
   drawSecondaryMachines(state, site);
   drawMachine(state, site);
   drawBits();
-  drawHaltCue(state, site);
   drawLightWash(site, light);
+  drawHaltCue(state, site);
+  if (canvas) {
+    canvas.dataset.parkBadge = lastParkBadge ? JSON.stringify(lastParkBadge) : '';
+    canvas.dataset.hudBottom = String(Math.round(hudClearanceY(site)));
+  }
 }
 
 function drawSky(site, light) {
@@ -1442,10 +1648,10 @@ function spriteForKind(kind) {
 }
 
 function drawMachineSprite(kind, fillBucket) {
-  const size = machineDrawSize(kind);
+  const size = scaledMachineSize(kind);
   ctx.fillStyle = 'rgba(40, 28, 18, 0.34)';
   ctx.beginPath();
-  ctx.ellipse(4, 16, size.w * 0.32, 11, 0, 0, Math.PI * 2);
+  ctx.ellipse(4, 16 * fleetScale, size.w * 0.32, 11 * fleetScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
   const sprite = spriteForKind(kind);
@@ -1453,33 +1659,27 @@ function drawMachineSprite(kind, fillBucket) {
     ctx.drawImage(sprite, -size.w * 0.42, -size.h * 0.78, size.w, size.h);
     if (fillBucket && machine.bucketFill > 0.08) {
       ctx.fillStyle = machine.state === 'spreading' || latestPhase() === 2 ? '#d8c49a' : '#3a281c';
-      ctx.fillRect(size.w * 0.22, -10 - machine.bucketFill * 5, 22, 6 + machine.bucketFill * 8);
+      ctx.fillRect(size.w * 0.22, -10 - machine.bucketFill * 5, 22 * fleetScale, 6 + machine.bucketFill * 8);
     }
   } else {
+    ctx.save();
+    ctx.scale(fleetScale, fleetScale);
     drawMachineFallback(kind === 'miniExcavator' || kind === 'compactDozer' ? 'standardDiesel' : kind);
+    ctx.restore();
   }
 }
 
 function drawSecondaryMachines(state, site) {
-  const extras = (state.equipment || []).slice(1);
+  void site;
+  const extras = fleetEquipment(state).slice(1);
   extras.forEach((eq, index) => {
-    const kind = eq.machineId === 'miniExcavator' || eq.type === 'miniExcavator'
-      ? 'miniExcavator'
-      : eq.machineId === 'compactDozer' || eq.type === 'compactDozer'
-        ? 'compactDozer'
-        : (eq.noiseTier === 'electric' ? 'electric' : eq.noiseTier === 'loudDiesel' ? 'loudDiesel' : 'standardDiesel');
-    const size = machineDrawSize(kind);
-    const x = site.park.x - 18 - index * 28;
-    const y = site.park.y + 28 + index * 10;
+    const actor = extraMachines[index];
+    if (!actor) return;
+    const kind = kindFromEquipment(eq, state);
     ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(1, 1);
-    ctx.fillStyle = 'rgba(40, 28, 18, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(4, 16, size.w * 0.28, 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-    const sprite = spriteForKind(kind);
-    if (sprite) ctx.drawImage(sprite, -size.w * 0.42, -size.h * 0.78, size.w * 0.82, size.h * 0.82);
+    ctx.translate(actor.x, actor.y);
+    ctx.scale(actor.facing < 0 ? -1 : 1, 1);
+    drawMachineSprite(kind, false);
     ctx.restore();
   });
 }
@@ -1586,6 +1786,8 @@ function drawHaltCue(state, site) {
     drawBanner(site, 'INSPECTOR ON SITE');
   } else if (!isWorking(state) && state.jobSetupComplete) {
     drawBanner(site, parkReason(state));
+  } else {
+    lastParkBadge = null;
   }
 }
 
@@ -1599,13 +1801,47 @@ function drawPerson(x, y, shirt) {
 }
 
 function drawBanner(site, text) {
-  ctx.fillStyle = 'rgba(42, 36, 28, 0.62)';
-  ctx.fillRect(site.w * 0.5 - 118, 16, 236, 24);
-  ctx.fillStyle = '#f6efe2';
+  const label = String(text || '');
   ctx.font = '700 13px "Barlow Condensed", sans-serif';
+  const textW = Math.ceil(ctx.measureText(label).width);
+  const padX = 14;
+  const badgeW = Math.min(site.w - 20, Math.max(168, textW + padX * 2));
+  const badgeH = 28;
+  const badgeX = Math.round((site.w - badgeW) * 0.5);
+  const badgeY = Math.round(hudClearanceY(site));
+  const radius = 12;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(badgeX + radius, badgeY);
+  ctx.arcTo(badgeX + badgeW, badgeY, badgeX + badgeW, badgeY + badgeH, radius);
+  ctx.arcTo(badgeX + badgeW, badgeY + badgeH, badgeX, badgeY + badgeH, radius);
+  ctx.arcTo(badgeX, badgeY + badgeH, badgeX, badgeY, radius);
+  ctx.arcTo(badgeX, badgeY, badgeX + badgeW, badgeY, radius);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(18, 24, 34, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(246, 234, 210, 0.55)';
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+  ctx.fillStyle = '#fff7ea';
   ctx.textAlign = 'center';
-  ctx.fillText(text, site.w * 0.5, 33);
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, site.w * 0.5, badgeY + badgeH * 0.52);
+  ctx.restore();
   ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  lastParkBadge = {
+    x: badgeX,
+    y: badgeY,
+    w: badgeW,
+    h: badgeH,
+    text: label,
+    fill: 'rgba(18, 24, 34, 0.88)',
+    color: '#fff7ea',
+    hudBottom: Math.round(hudClearanceY(site) - 10),
+  };
 }
 
 function parkReason(state) {

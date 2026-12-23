@@ -29,7 +29,7 @@ import {
   restorePreJobSnapshot,
   settleCompanyAfterJob,
 } from './company.js';
-import { setupJob } from './sim.js';
+import { buildBankruptcyAutopsy, setupJob } from './sim.js';
 
 /**
  * Job Board rows with unlock, payout, and machine requirement metadata.
@@ -458,12 +458,7 @@ export function launchJob(state, options = {}, tune = TUNE, rng = Math.random) {
   if (next.cash <= tune.neighborEncounter.bankruptcyThreshold) {
     next.jobStatus = JOB_STATUS.FAILED;
     next.paused = true;
-    next.jobAutopsy = next.jobAutopsy || {
-      reason: 'Cash at or below zero after job launch costs.',
-      cash: next.cash,
-      topCostHits: [],
-      ledger: { ...next.ledger },
-    };
+    next.jobAutopsy = next.jobAutopsy || buildBankruptcyAutopsy(next, 'Launch costs drained the last of your cash.');
   }
   next.companyCash = next.cash;
   return next;
