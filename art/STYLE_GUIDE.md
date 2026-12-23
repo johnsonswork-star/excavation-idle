@@ -4,21 +4,21 @@ Job 01: Oak Creek House Pad. All Level 1 art follows this guide.
 
 ## Look
 
-Simple, polished illustrated art. Clean shapes, soft shading, and subtle highlights. Friendly but grounded dirtwork feel: residential lot, compact equipment, working crew. Readable on a 390 px phone and on iPad.
+Gritty North Texas realistic illustrated dirtwork. Equipment, ground, and crew read as working machines and people on a dry residential lot: real proportions, painted shading, dust, wear, and sun. Readable on a 390 px phone and on iPad.
 
 Rules:
 
-- Prefer filled shapes with a warm outline over thin line drawings.
-- Soft shading only. No heavy gradients, no photoreal texture, no drop-shadow stacks.
+- Prefer realistic illustrated forms with volume, weathering, and material detail over flat cartoon vectors.
+- Painted shading, dust, and wear are expected on sprites, textures, and portraits. Keep silhouettes bold so cards stay readable small.
 - Consistent light from the top-left. Lit faces sit upper-left. Shade sits lower-right.
-- Keep silhouettes bold so cards and HUD icons stay readable small.
-- No photoreal photos, no clip-art collage, no emoji-style faces.
+- No cheap flat cartoon primitives, no clip-art collage, no emoji-style faces.
+- Remaining pad stage SVGs and HUD icons stay illustrated vectors until those files are upgraded.
 
 ## No emoji
 
 Strictly no emojis, emoji-style icons, emoji fonts, or Unicode pictographs in any asset, file name, manifest field, or related text.
 
-Every graphic is a bespoke vector illustration. Do not substitute a smiley, warning glyph, or system emoji for a character, badge, or event marker.
+Every graphic is a bespoke illustration. Do not substitute a smiley, warning glyph, or system emoji for a character, badge, or event marker.
 
 Do not use:
 
@@ -29,7 +29,9 @@ Do not use:
 
 ## Palette
 
-Use these hex codes. Do not introduce pure black (`#000000`) for outlines or fills.
+Use these hex codes for remaining SVG pad stages and HUD icons. Do not introduce pure black (`#000000`) for outlines or fills on those vectors.
+
+PNG sprites, textures, and portraits are painted illustrations. They follow the same earth, safety-orange, hi-vis, and warm metal family, and they are not limited to flat token fills.
 
 ### Earth and lot
 
@@ -96,22 +98,61 @@ Use these hex codes. Do not introduce pure black (`#000000`) for outlines or fil
 
 ## Line weight
 
-Stroke color is always `outline` (`#5A3D28`) unless a token above names a softer edge.
+Stroke color on remaining SVG pad stages and HUD icons is always `outline` (`#5A3D28`) unless a token above names a softer edge.
 
 | Context | Stroke |
 | --- | --- |
 | Pad stage lot and pad edges | 2.5 |
 | Pad stage props (stakes, fence, trailer) | 1.75 to 2 |
-| Skid steer card art | 2.25 |
-| Operator bust | 2 |
 | UI icons on a 48 grid | 1.75 |
 | Fine interior detail | 1.25 to 1.5 |
 
 Round caps and joins. Keep corners slightly softened. Do not mix hairline and heavy strokes in one icon.
 
+## Equipment sprites
+
+Equipment sprites are RGBA PNG files with transparent backgrounds. Each machine is a 3/4 side-profile view facing right so the canvas can mirror the sprite left or right without turning it upside down.
+
+| Key | Path | Size |
+| --- | --- | --- |
+| `sprite.skidLoud` | `art/sprites/skid-loud.png` | 528 x 344 |
+| `sprite.skidStandard` | `art/sprites/skid-standard.png` | 528 x 337 |
+| `sprite.skidElectric` | `art/sprites/skid-electric.png` | 528 x 302 |
+| `sprite.dumpTruck` | `art/sprites/dump-truck.png` | 656 x 309 |
+
+- Loud diesel: weathered older machine with rust, dirt, and a cab cage.
+- Standard diesel: cleaner yellow commercial machine with cab, lift arms, and tracks.
+- Electric: modern white and charcoal machine with teal accents.
+- Dump truck: weathered tandem-axle truck with dusty cab and steel bed.
+
+`machine.skidSteer` aliases `sprite.skidStandard` so current cards keep a stable key.
+
+## Ground textures
+
+Site textures are seamless tileable top-down 512 x 512 RGB PNG files. The jobsite canvas can tile and mask them as grass is stripped, topsoil is cut, caliche is spread, and the pad is compacted.
+
+| Key | Path | Surface |
+| --- | --- | --- |
+| `texture.groundGrass` | `art/textures/ground-grass.png` | Dry North Texas grass and turf |
+| `texture.groundTopsoil` | `art/textures/ground-topsoil.png` | Dark freshly cut topsoil |
+| `texture.groundCaliche` | `art/textures/ground-caliche.png` | Crushed caliche and limestone gravel |
+| `texture.groundCompacted` | `art/textures/ground-compacted.png` | Smooth compacted light-tan pad |
+
+## Operator portraits
+
+Crew card portraits are 384 x 384 RGB PNG files. Each tier is a distinct realistic illustrated person in hard hat and hi-vis, framed for polaroid and crew cards.
+
+| Key | Path | Tier |
+| --- | --- | --- |
+| `portrait.operatorBeginner` | `art/portraits/operator-beginner.png` | Beginner |
+| `portrait.operatorIntermediate` | `art/portraits/operator-intermediate.png` | Intermediate |
+| `portrait.operatorExperienced` | `art/portraits/operator-experienced.png` | Experienced |
+
+`crew.operator` aliases `portrait.operatorIntermediate` so current cards keep a stable key. The live UI still uses that one key for every candidate until wiring selects the beginner, intermediate, and experienced portraits by tier.
+
 ## Perspective and pad framing
 
-All five pad stages share one camera and one lot footprint so swapping stages reads as a clean progression.
+All five pad stages share one camera and one lot footprint so swapping stages reads as a clean progression. These stage files remain SVG until a later upgrade.
 
 - View: three-quarter elevated, looking slightly down onto the residential lot.
 - Canvas: `viewBox="0 0 640 400"` (16:10). Width and height attributes match.
@@ -145,11 +186,13 @@ UI icons use `viewBox="0 0 48 48"` with width and height `48`.
 - Optional cream plate (`cream`) behind badges so they sit cleanly on the HUD.
 - Button icons stay simple enough to read inside a 44 px tap target.
 
-Machine card art: `viewBox="0 0 240 180"`. Operator bust: `viewBox="0 0 128 128"`. Both must stay readable at small card sizes on a 390 px phone.
+Machine card art now uses the PNG sprite aliased by `machine.skidSteer`. Operator card art now uses the PNG portrait aliased by `crew.operator`. Both must stay readable at small card sizes on a 390 px phone.
 
 ## File rules
 
-- SVG only for Level 1 art. No external fonts, no raster embeds, no linked images.
-- Keep files lightweight. Prefer simple paths and a small number of shapes.
+- Equipment sprites, ground textures, and operator portraits are PNG. Pad stages and HUD icons remain SVG.
+- SVG files use no external fonts, no raster embeds, and no linked images.
+- Keep SVG files lightweight. Prefer simple paths and a small number of shapes.
+- Do not recompress, resize, or rewrite the finished PNG bytes after they land in `art/`.
 - Manifest keys are stable. UI loads art through `art/manifest.json`.
 - File names, comments, JSON, and docs stay free of em-dashes. Use commas, colons, periods, or parentheses.
