@@ -119,11 +119,15 @@ Equipment sprites are RGBA PNG files with transparent backgrounds. Each machine 
 | `sprite.skidStandard` | `art/sprites/skid-standard.png` | 528 x 337 |
 | `sprite.skidElectric` | `art/sprites/skid-electric.png` | 528 x 302 |
 | `sprite.dumpTruck` | `art/sprites/dump-truck.png` | 656 x 309 |
+| `sprite.miniExcavator` | `art/sprites/mini-excavator.png` | 576 x 375 |
+| `sprite.compactDozer` | `art/sprites/compact-dozer.png` | 592 x 398 |
 
 - Loud diesel: weathered older machine with rust, dirt, and a cab cage.
 - Standard diesel: cleaner yellow commercial machine with cab, lift arms, and tracks.
 - Electric: modern white and charcoal machine with teal accents.
 - Dump truck: weathered tandem-axle truck with dusty cab and steel bed.
+- Mini excavator: yellow and charcoal 3.5T machine with cab, boom, bucket, blade, and tracks.
+- Compact dozer: yellow machine with enclosed cab, front blade, and tracks.
 
 `machine.skidSteer` aliases `sprite.skidStandard` so current cards keep a stable key.
 
