@@ -20,9 +20,19 @@ import {
   getActiveOperator,
   getAssignedOperator,
   getCurrentPhase,
+  getJobPhases,
+  getActiveJob,
   getPadStage,
   skillTierFromHours,
+  crewLevelFromHours,
 } from './state.js';
+import {
+  capturePreJobSnapshot,
+  hasUpgrade,
+  restorePreJobSnapshot,
+  settleCompanyAfterJob,
+  resetJobRuntimeForOffice,
+} from './company.js';
 
 const EPS = 1e-9;
 const MS_PER_HOUR = 60 * 60 * 1000;
@@ -77,11 +87,12 @@ export function timeOfDayMul(hour, tune = TUNE) {
  * @param {Tune} [tune]
  * @returns {number}
  */
-export function pHour(hour, noiseTier, proximity, tune = TUNE) {
+export function pHour(hour, noiseTier, proximity, tune = TUNE, noiseMulOverride = null) {
   const noise = tune.machineNoiseTiers[noiseTier] || tune.machineNoiseTiers[tune.defaultNoiseTier];
+  const noiseMul = Number.isFinite(noiseMulOverride) ? noiseMulOverride : noise.noiseMul;
   const proximityMul = tune.proximityModifiers[proximity] ?? tune.proximityModifiers[tune.defaultProximity];
   return clamp(
-    tune.noiseComplaint.baseHourlyRate * noise.noiseMul * timeOfDayMul(hour, tune) * proximityMul,
+    tune.noiseComplaint.baseHourlyRate * noiseMul * timeOfDayMul(hour, tune) * proximityMul,
     0,
     tune.noiseComplaint.maxHourlyProb,
   );
@@ -118,6 +129,42 @@ export function inspectChance(hasPermit, neighborInspectorBonusToday = 0, tune =
 }
 
 /**
+ * Inspector chance for the active job, including commercial and Permit Runner modifiers.
+ * @param {object} state
+ * @param {Tune} [tune]
+ * @returns {number}
+ */
+export function jobInspectChance(state, tune = TUNE) {
+  const job = getActiveJob(state, tune);
+  let chance = inspectChance(
+    state.hasPermit,
+    (state.dayFlags && state.dayFlags.neighborInspectorBonusToday) || 0,
+    tune,
+  );
+  chance += job.inspectorDailyBonus || 0;
+  if (state.hasPermit && hasUpgrade(state, 'upg_permit_runner')) {
+    chance *= tune.officeUpgrades.upg_permit_runner.permittedInspectorMul;
+  }
+  return clamp(chance, 0, tune.inspection.maxDailyChance);
+}
+
+function unpermittedAmounts(state, tune) {
+  const job = getActiveJob(state, tune);
+  if (job.tier === 1) {
+    return {
+      fine: tune.unpermittedFine,
+      doubledPermit: tune.unpermittedDoubledPermit,
+    };
+  }
+  const row = tune.unpermittedFinesByTier[job.tier] || tune.unpermittedFinesByTier[1];
+  const permit = job.permitCost || tune.permitCost;
+  return {
+    fine: row.fine,
+    doubledPermit: permit * row.doubledPermitMul,
+  };
+}
+
+/**
  * @param {object} state
  * @param {Tune} [tune]
  * @returns {object|null}
@@ -131,15 +178,59 @@ export function getPrimaryMachine(state, tune = TUNE) {
  * @param {Tune} [tune]
  * @returns {object}
  */
-export function getMachineCosts(machine, tune = TUNE) {
-  const tier = tune.machineNoiseTiers[machine?.noiseTier] || tune.machineNoiseTiers[tune.defaultNoiseTier];
+export function getMachineCosts(machine, tune = TUNE, state = null) {
+  const spec = machine && machine.machineId && tune.machines ? tune.machines[machine.machineId] : null;
+  const owned = Boolean(machine && machine.owned);
+  let fuelPerHr;
+  let wearPerHr;
+  let noiseMul;
+  let upfrontCost;
+  if (spec) {
+    fuelPerHr = owned ? spec.fuelPerHrOwned : spec.fuelPerHrRented;
+    wearPerHr = owned ? spec.wearPerHrOwned : spec.wearPerHrRented;
+    noiseMul = owned ? spec.noiseMulOwned : spec.noiseMulRented;
+    upfrontCost = owned ? 0 : spec.rentPerJob;
+  } else {
+    const tier = tune.machineNoiseTiers[machine?.noiseTier] || tune.machineNoiseTiers[tune.defaultNoiseTier];
+    fuelPerHr = Number.isFinite(machine?.fuelPerHr) ? machine.fuelPerHr : tier.fuelPerHr;
+    wearPerHr = Number.isFinite(machine?.wearPerHr) ? machine.wearPerHr : tier.wearPerHr;
+    noiseMul = Number.isFinite(machine?.noiseMul) ? machine.noiseMul : tier.noiseMul;
+    upfrontCost = owned ? 0 : tier.upfrontCost;
+  }
+  if (owned && state && hasUpgrade(state, 'upg_service_truck')) {
+    wearPerHr *= tune.officeUpgrades.upg_service_truck.ownedWearMul;
+  }
   return {
-    fuelPerHr: tier.fuelPerHr,
-    wearPerHr: tier.wearPerHr,
-    machinePerHr: tier.fuelPerHr + tier.wearPerHr,
-    upfrontCost: tier.upfrontCost,
-    noiseMul: tier.noiseMul,
+    fuelPerHr,
+    wearPerHr,
+    machinePerHr: fuelPerHr + wearPerHr,
+    upfrontCost,
+    noiseMul,
   };
+}
+
+/**
+ * Combined hourly machine costs for every assigned machine on the job.
+ * @param {object} state
+ * @param {typeof TUNE} [tune]
+ * @returns {object}
+ */
+export function getActiveMachineCosts(state, tune = TUNE) {
+  const machines = Array.isArray(state.equipment) && state.equipment.length > 0
+    ? state.equipment
+    : [getPrimaryMachine(state, tune)];
+  return machines.filter(Boolean).reduce(
+    (sum, machine) => {
+      const costs = getMachineCosts(machine, tune, state);
+      return {
+        fuelPerHr: sum.fuelPerHr + costs.fuelPerHr,
+        wearPerHr: sum.wearPerHr + costs.wearPerHr,
+        machinePerHr: sum.machinePerHr + costs.machinePerHr,
+        noiseMul: Math.max(sum.noiseMul, costs.noiseMul),
+      };
+    },
+    { fuelPerHr: 0, wearPerHr: 0, machinePerHr: 0, noiseMul: 0 },
+  );
 }
 
 /**
@@ -155,19 +246,64 @@ export function getOperatorRates(state, tune = TUNE) {
   const hired = tune.operatorTiers[operator.tier] || tune.operatorTiers.intermediate;
   const hours = operator.skillHoursByMachine?.[machine?.type || tune.startingMachineType] || 0;
   const hoursTierId = skillTierFromHours(hours, tune);
-  const wrongMachine = Boolean(machine && operator.primaryMachine && operator.primaryMachine !== machine.type);
+  const job = getActiveJob(state, tune);
+  const required = (job && job.requiredMachineTypes) || [tune.startingMachineType];
+  const machineType = machine?.type || tune.startingMachineType;
+  const wrongMachine = Boolean(
+    (machine && operator.primaryMachine && operator.primaryMachine !== machine.type) ||
+      (state.officeLaunch && required.length > 0 && !required.includes(machineType) && machineType === 'skidSteer' && job.tier >= 2),
+  );
   // Level 1 rates stay on the hired tier so the #8 economy tables remain exact.
-  // Skill hours still accumulate and can raise the displayed skill tier.
-  const tier = hired;
+  // Office Hub launches use persistent crew XP levels instead.
+  let speedMul;
+  let minorMistakeChance;
+  let utilityStrikeChancePhase2;
+  let tierId = hired.id;
+  if (state.officeLaunch) {
+    const level = crewLevelFromHours(operator.totalMachineHrs || operator.hoursLogged || 0, tune);
+    speedMul = level.speedMul;
+    minorMistakeChance = level.minorMistakeChance;
+    utilityStrikeChancePhase2 = level.utilityStrikeChancePhase2;
+    tierId = level.id;
+  } else {
+    speedMul = hired.speedMul;
+    minorMistakeChance = hired.minorMistakeChance;
+    utilityStrikeChancePhase2 = hired.utilityStrikeChancePhase2;
+  }
+  if (wrongMachine) {
+    speedMul = tune.wrongMachineSpeedMul;
+    minorMistakeChance = tune.wrongMachineMinorMistakeChance;
+    utilityStrikeChancePhase2 = tune.wrongMachineUtilityStrikeChance;
+  } else {
+    const costs = machine ? getMachineCosts(machine, tune, state) : null;
+    if (machine && machine.owned && Number.isFinite(machine.speedBonus)) {
+      speedMul *= 1 + machine.speedBonus;
+    } else if (costs && machine && machine.owned && tune.machines[machine.machineId]) {
+      speedMul *= 1 + tune.machines[machine.machineId].ownedSpeedBonus;
+    }
+    if (job && machineType === 'miniExcavator' && job.miniExSpeedBonus) {
+      speedMul *= 1 + job.miniExSpeedBonus;
+    }
+    if (job && machineType === 'skidSteer' && Number.isFinite(job.skidSpeedMul)) {
+      speedMul *= job.skidSpeedMul;
+    }
+    if (operator.moraleBoostNextJob) {
+      speedMul *= 1 + tune.crewProgression.moraleSpeedBonus;
+    }
+  }
+  if (job && Number.isFinite(job.utilityStrikeMul)) {
+    utilityStrikeChancePhase2 *= job.utilityStrikeMul;
+  }
+  if (hasUpgrade(state, 'upg_811_protocol')) {
+    utilityStrikeChancePhase2 *= tune.officeUpgrades.upg_811_protocol.utilityStrikeMul;
+  }
   return {
     operator,
-    tierId: tier.id,
+    tierId,
     wage: operator.wage,
-    speedMul: wrongMachine ? tune.wrongMachineSpeedMul : tier.speedMul,
-    minorMistakeChance: wrongMachine ? tune.wrongMachineMinorMistakeChance : tier.minorMistakeChance,
-    utilityStrikeChancePhase2: wrongMachine
-      ? tune.wrongMachineUtilityStrikeChance
-      : tier.utilityStrikeChancePhase2,
+    speedMul,
+    minorMistakeChance,
+    utilityStrikeChancePhase2,
     skillHours: hours,
     skillTier: hoursTierId,
     wrongMachine,
@@ -210,22 +346,36 @@ export function realMsToInGameHours(realMs, tune = TUNE) {
  * @returns {object}
  */
 export function setupJob(state, options = {}, tune = TUNE, rng = null) {
-  const next = cloneState(state);
+  let next = cloneState(state);
   if (next.jobStatus !== JOB_STATUS.RUNNING) return next;
   if (next.jobSetupComplete) return next;
+
+  if (!next.preJobSnapshot) {
+    next = capturePreJobSnapshot(next);
+  }
 
   const permitChoice = normalizePermitChoice(options);
   if (permitChoice === PERMIT_STATUS.UNDECIDED) return next;
 
+  const job = getActiveJob(next, tune);
   const noiseTier = tune.machineNoiseTiers[options.noiseTier]
     ? options.noiseTier
     : tune.defaultNoiseTier;
-  const safetyPrep = Boolean(options.safetyPrep);
+  const safetyKit = hasUpgrade(next, 'upg_safety_kit');
+  const safetyPrep = safetyKit || Boolean(options.safetyPrep);
   const machine = next.equipment[0];
   machine.noiseTier = noiseTier;
+  if (!next.activeJobId) next.activeJobId = job.id;
+  next.proximity = options.proximity || job.proximity || next.proximity;
+
+  const permitCost = Number.isFinite(options.permitCost)
+    ? options.permitCost
+    : hasUpgrade(next, 'upg_permit_runner')
+      ? Math.round((job.permitCost || tune.permitCost) * tune.officeUpgrades.upg_permit_runner.permitCostMul)
+      : job.permitCost || tune.permitCost;
 
   if (permitChoice === PERMIT_STATUS.PERMITTED) {
-    charge(next, tune.permitCost, 'permit', 'Pulled the job permit.');
+    charge(next, permitCost, 'permit', 'Pulled the job permit.');
     next.permitStatus = PERMIT_STATUS.PERMITTED;
     next.hasPermit = true;
   } else {
@@ -235,14 +385,19 @@ export function setupJob(state, options = {}, tune = TUNE, rng = null) {
   }
 
   if (safetyPrep) {
-    charge(next, tune.inspection.safetyPrepCost, 'safetyPrep', 'Paid for site safety setup.');
+    const safetyCost = safetyKit ? tune.officeUpgrades.upg_safety_kit.safetyPrepCost : tune.inspection.safetyPrepCost;
+    if (safetyCost > 0) {
+      charge(next, safetyCost, 'safetyPrep', 'Paid for site safety setup.');
+    } else {
+      logEvent(next, 'safety', 'DOT Safety Kit covers site safety prep.');
+    }
     next.safetyPrep = true;
   } else {
     next.safetyPrep = false;
   }
 
-  const machineCosts = getMachineCosts(machine, tune);
-  if (machineCosts.upfrontCost > 0) {
+  const machineCosts = getMachineCosts(machine, tune, next);
+  if (machineCosts.upfrontCost > 0 && !machine.owned) {
     charge(
       next,
       machineCosts.upfrontCost,
@@ -252,11 +407,12 @@ export function setupJob(state, options = {}, tune = TUNE, rng = null) {
   }
 
   next.jobSetupComplete = true;
+  next.screen = 'job';
   if (options.proximity && tune.proximityModifiers[options.proximity] != null) {
     next.proximity = options.proximity;
   }
   if (options.candidateId) {
-    return hireOperator(next, options.candidateId, tune, rng);
+    return hireOperator(next, options.candidateId, tune, rng, { skipHireFee: Boolean(options.skipHireFee) });
   }
   checkBankruptcy(next, tune, 'Job setup costs');
   return next;
@@ -270,7 +426,7 @@ export function setupJob(state, options = {}, tune = TUNE, rng = null) {
  * @param {() => number} [rng]
  * @returns {object}
  */
-export function hireOperator(state, candidateId, tune = TUNE, rng = null) {
+export function hireOperator(state, candidateId, tune = TUNE, rng = null, options = {}) {
   const next = cloneState(state);
   if (next.jobStatus !== JOB_STATUS.RUNNING) return next;
   const candidate = next.candidatePool.find((entry) => entry.id === candidateId);
@@ -279,13 +435,17 @@ export function hireOperator(state, candidateId, tune = TUNE, rng = null) {
   const living = next.operators.find((op) => !op.quitFlag);
   if (living) return next;
 
-  const fee = candidate.hireFee ?? candidate.hireCost ?? tune.operatorTiers[candidate.tier].hireFee;
+  const fee = options.skipHireFee
+    ? 0
+    : candidate.hireFee ?? candidate.hireCost ?? tune.operatorTiers[candidate.tier].hireFee;
   if (next.cash < fee) {
     checkWalkoutBankruptcy(next, tune);
     return next;
   }
 
-  charge(next, fee, 'hireFees', `Hired ${candidate.name} (${candidate.tierName || candidate.tier}).`);
+  if (fee > 0) {
+    charge(next, fee, 'hireFees', `Hired ${candidate.name} (${candidate.tierName || candidate.tier}).`);
+  }
   const operator = {
     id: candidate.id,
     name: candidate.name,
@@ -296,6 +456,7 @@ export function hireOperator(state, candidateId, tune = TUNE, rng = null) {
     raiseStatus: RAISE_STATUS.NONE,
     quitFlag: false,
     hoursLogged: 0,
+    totalMachineHrs: 0,
   };
   next.operators = [...next.operators.filter((op) => op.quitFlag), operator];
   next.activeOperatorId = operator.id;
@@ -468,8 +629,16 @@ export function resetJob(state, tune = TUNE, rng = null) {
  * @param {Tune} [tune]
  * @returns {object}
  */
-export function retryJob(state, tune = TUNE) {
-  return resetJob(state, tune);
+export function retryJob(state, tune = TUNE, rng = null) {
+  if (state && state.jobStatus === JOB_STATUS.WON) {
+    const settled = settleCompanyAfterJob(state, tune, rng || Math.random);
+    return resetJobRuntimeForOffice(settled, tune, rng || Math.random);
+  }
+  if (state && (state.jobStatus === JOB_STATUS.FAILED || state.cash <= tune.neighborEncounter.bankruptcyThreshold)) {
+    const restored = restorePreJobSnapshot(state, tune, rng || Math.random);
+    if (restored) return restored;
+  }
+  return resetJob(state, tune, rng);
 }
 
 /**
@@ -665,7 +834,8 @@ function onScheduledHourStart(state, hourIndex, ctx) {
   if (!canBankHours(state)) return;
 
   const machine = state.equipment[0];
-  const chance = pHour(hourIndex, machine.noiseTier, state.proximity, ctx.tune);
+  const noiseMul = getMachineCosts(machine, ctx.tune, state).noiseMul;
+  const chance = pHour(hourIndex, machine.noiseTier, state.proximity, ctx.tune, noiseMul);
   if (ctx.rng() < chance) {
     triggerNeighborComplaint(state, ctx);
   }
@@ -679,11 +849,7 @@ function rollDailyEvents(state, ctx) {
 
   if (!state.dayFlags.inspectorRolledToday) {
     state.dayFlags.inspectorRolledToday = true;
-    const chance = inspectChance(
-      state.hasPermit,
-      state.dayFlags.neighborInspectorBonusToday,
-      ctx.tune,
-    );
+    const chance = jobInspectChance(state, ctx.tune);
     if (ctx.rng() < chance) {
       applyInspectorVisit(state, ctx);
     }
@@ -722,7 +888,7 @@ function applyWorkSlice(state, hourIndex, step, ctx) {
   const rates = getOperatorRates(state, ctx.tune);
   if (!rates) return;
   const machine = state.equipment[0];
-  const costs = getMachineCosts(machine, ctx.tune);
+  const costs = getActiveMachineCosts(state, ctx.tune);
   const wageCost = rates.wage * step;
   const fuelCost = costs.fuelPerHr * step;
   const wearCost = costs.wearPerHr * step;
@@ -745,7 +911,7 @@ function consumeDowntime(state, step, ctx) {
     const rates = getOperatorRates(state, ctx.tune);
     const machine = state.equipment[0];
     if (rates && machine) {
-      const costs = getMachineCosts(machine, ctx.tune);
+      const costs = getActiveMachineCosts(state, ctx.tune);
       charge(state, rates.wage * used, 'wages', null);
       charge(state, costs.fuelPerHr * used, 'fuel', null);
       charge(state, costs.wearPerHr * used, 'wear', null);
@@ -763,7 +929,7 @@ function consumeDowntime(state, step, ctx) {
 
 function bankMachineHours(state, hours, ctx) {
   let remaining = hours;
-  const phases = ctx.tune.phases;
+  const phases = getJobPhases(state, ctx.tune);
   while (remaining > EPS && state.phaseIndex < phases.length) {
     const phase = phases[state.phaseIndex];
     const need = phase.machineHours - state.phaseHoursBanked;
@@ -781,30 +947,41 @@ function bankMachineHours(state, hours, ctx) {
 
 function completePhase(state, phase, ctx) {
   logEvent(state, 'phase', `${phase.name} complete.`);
-  if (phase.id === 2 && !state.midDrawPaid) {
-    credit(state, ctx.tune.payoutMidDraw, 'draws', `Mid-job draw received: $${ctx.tune.payoutMidDraw}.`);
-    state.midDrawPaid = true;
+  const job = getActiveJob(state, ctx.tune);
+  const draws = Array.isArray(job.draws) ? job.draws : [{ afterPhase: 2, amount: ctx.tune.payoutMidDraw }];
+  if (!Array.isArray(state.paidDrawPhases)) state.paidDrawPhases = [];
+  for (const draw of draws) {
+    if (phase.id === draw.afterPhase && !state.paidDrawPhases.includes(phase.id)) {
+      credit(state, draw.amount, 'draws', `Mid-job draw received: $${draw.amount}.`);
+      state.paidDrawPhases.push(phase.id);
+      if (phase.id === 2) state.midDrawPaid = true;
+    }
   }
   state.phaseIndex += 1;
   state.phaseHoursBanked = 0;
-  if (state.phaseIndex >= ctx.tune.phases.length) {
+  if (state.phaseIndex >= getJobPhases(state, ctx.tune).length) {
     finishJob(state, ctx);
   }
 }
 
 function finishJob(state, ctx) {
+  const job = getActiveJob(state, ctx.tune);
+  const finalPayout = Number.isFinite(job.payoutFinal) ? job.payoutFinal : ctx.tune.payoutFinal;
+  const onTimeBonus = Number.isFinite(job.onTimeBonus) ? job.onTimeBonus : ctx.tune.onTimeBonus;
+  const targetDays = Number.isFinite(job.targetDays) ? job.targetDays : ctx.tune.onTimeBonusMaxDays;
   if (!state.finalPayoutPaid) {
-    credit(state, ctx.tune.payoutFinal, 'finalPayout', `Final payout received: $${ctx.tune.payoutFinal}.`);
+    credit(state, finalPayout, 'finalPayout', `Final payout received: $${finalPayout}.`);
     state.finalPayoutPaid = true;
   }
-  if (state.day <= ctx.tune.onTimeBonusMaxDays) {
+  if (state.day <= targetDays) {
     credit(
       state,
-      ctx.tune.onTimeBonus,
+      onTimeBonus,
       'onTimeBonus',
-      `On-time bonus received: $${ctx.tune.onTimeBonus}.`,
+      `On-time bonus received: $${onTimeBonus}.`,
     );
   }
+  repayCreditIfNeeded(state, ctx.tune);
   if (state.cash > ctx.tune.neighborEncounter.bankruptcyThreshold) {
     state.jobStatus = JOB_STATUS.WON;
     state.winSummary = {
@@ -813,10 +990,25 @@ function finishJob(state, ctx) {
       profit: state.cash - ctx.tune.startCash,
       ledger: { ...state.ledger },
     };
-    logEvent(state, 'win', 'Job 01 complete. Pad signed off.');
+    logEvent(state, 'win', `${job.shortName || job.name || 'Job'} complete. Pad signed off.`);
+    const settled = settleCompanyAfterJob(state, ctx.tune, ctx.rng);
+    Object.assign(state, settled);
   } else {
     failJob(state, ctx, 'Cash at or below zero after final payout.');
   }
+}
+
+function repayCreditIfNeeded(state, tune) {
+  if (state.creditRepaid) return;
+  const principal = Number.isFinite(state.creditPrincipal) ? state.creditPrincipal : 0;
+  if (principal <= 0) return;
+  const fee = Number.isFinite(state.creditFee)
+    ? state.creditFee
+    : Math.round(principal * tune.financing.feeRate);
+  state.cash -= principal + fee;
+  state.ledger.creditPrincipal = (state.ledger.creditPrincipal || 0) + principal;
+  state.ledger.financeFee = (state.ledger.financeFee || 0) + fee;
+  state.creditRepaid = true;
 }
 
 function addSkillHours(state, operator, machineType, hours, ctx) {
@@ -833,6 +1025,7 @@ function addSkillHours(state, operator, machineType, hours, ctx) {
   }
 
   if (
+    !state.officeLaunch &&
     operator.raiseStatus === RAISE_STATUS.NONE &&
     operator.hoursLogged + EPS >= ctx.tune.raiseAtHours
   ) {
@@ -915,10 +1108,24 @@ function operatorWalkout(state, operator, ctx) {
 
 function triggerNeighborComplaint(state, ctx) {
   state.dayFlags.complaintsToday += 1;
+  const job = getActiveJob(state, ctx.tune);
+  const vipChance = Number.isFinite(job.vipChance)
+    ? job.vipChance
+    : ctx.tune.neighborEncounter.vipChance;
   state.pendingNeighbor = {
     identityHidden: true,
     hour: Math.floor(state.inGameHour),
+    vipChance,
   };
+  if (hasUpgrade(state, 'upg_permit_runner')) {
+    state.pendingNeighbor.vipHint = ctx.rng() < vipChance;
+    if (ctx.rng() < ctx.tune.officeUpgrades.upg_permit_runner.vipHintChance) {
+      state.pendingNeighbor.watchHint = state.pendingNeighbor.vipHint
+        ? 'Neighbor Watch: this complainant looks like a VIP or HOA officer.'
+        : 'Neighbor Watch: this complainant looks like an ordinary neighbor.';
+      logEvent(state, 'neighbor', state.pendingNeighbor.watchHint);
+    }
+  }
   logEvent(state, 'neighbor', 'A neighbor complained about jobsite noise.');
 
   if (ctx.away && state.awayPolicy === AWAY_POLICY.PLAY_IT_SAFE) {
@@ -947,7 +1154,12 @@ function shutDownForDay(state, ctx) {
 
 function resolveBribe(state, ctx) {
   const encounter = ctx.tune.neighborEncounter;
-  const isVip = ctx.rng() < encounter.vipChance;
+  const job = getActiveJob(state, ctx.tune);
+  const vipChance = Number.isFinite(job.vipChance) ? job.vipChance : encounter.vipChance;
+  const isVip =
+    state.pendingNeighbor && typeof state.pendingNeighbor.vipHint === 'boolean'
+      ? state.pendingNeighbor.vipHint
+      : ctx.rng() < vipChance;
   if (isVip) {
     const title = encounter.vipTitles[Math.floor(ctx.rng() * encounter.vipTitles.length)];
     charge(state, encounter.vipBackfireFine, 'vipFines', `${title} rejected the bribe. Fine $${encounter.vipBackfireFine}.`);
@@ -997,11 +1209,7 @@ function resolveBribe(state, ctx) {
 
 function maybeExtraInspectorRoll(state, ctx) {
   if (state.dayFlags.inspectorVisitedToday) return;
-  const chance = inspectChance(
-    state.hasPermit,
-    state.dayFlags.neighborInspectorBonusToday,
-    ctx.tune,
-  );
+  const chance = jobInspectChance(state, ctx.tune);
   if (ctx.rng() < chance) {
     applyInspectorVisit(state, ctx);
   }
@@ -1019,7 +1227,7 @@ function applyInspectorVisit(state, ctx) {
     queueDecision(state, {
       type: 'stopWork',
       title: 'Unpermitted Stop-Work Order',
-      body: `Pay the $${ctx.tune.unpermittedFine} fine and $${ctx.tune.unpermittedDoubledPermit} doubled permit to resume.`,
+      body: `Pay the $${unpermittedAmounts(state, ctx.tune).fine} fine and $${unpermittedAmounts(state, ctx.tune).doubledPermit} doubled permit to resume.`,
       choices: [{ id: DECISION_CHOICE.PAY_STOP_WORK, label: 'Pay fine and permit' }],
     });
     state.paused = true;
@@ -1047,14 +1255,15 @@ function applyInspectorVisit(state, ctx) {
 }
 
 function payUnpermittedStopWork(state, ctx) {
-  const total = ctx.tune.unpermittedFine + ctx.tune.unpermittedDoubledPermit;
-  charge(state, ctx.tune.unpermittedFine, 'unpermittedFines', `Unpermitted fine $${ctx.tune.unpermittedFine}.`);
+  const amounts = unpermittedAmounts(state, ctx.tune);
+  const total = amounts.fine + amounts.doubledPermit;
+  charge(state, amounts.fine, 'unpermittedFines', `Unpermitted fine $${amounts.fine}.`);
   if (state.jobStatus !== JOB_STATUS.RUNNING) return;
   charge(
     state,
-    ctx.tune.unpermittedDoubledPermit,
+    amounts.doubledPermit,
     'permit',
-    `Doubled permit fee $${ctx.tune.unpermittedDoubledPermit}.`,
+    `Doubled permit fee $${amounts.doubledPermit}.`,
   );
   state.hasPermit = true;
   state.permitStatus = PERMIT_STATUS.PERMITTED;
@@ -1066,7 +1275,10 @@ function payUnpermittedStopWork(state, ctx) {
 function applyMinorMistake(state, ctx) {
   const min = ctx.tune.minorMistakeHoursLostMin;
   const max = ctx.tune.minorMistakeHoursLostMax;
-  const lost = min + Math.floor(ctx.rng() * (max - min + 1));
+  let lost = min + Math.floor(ctx.rng() * (max - min + 1));
+  if (hasUpgrade(state, 'upg_service_truck')) {
+    lost *= ctx.tune.officeUpgrades.upg_service_truck.mistakeDowntimeMul;
+  }
   state.dayFlags.downtimeHoursRemaining += lost;
   state.dayFlags.downtimePaysWages = true;
   logEvent(state, 'mistake', `Minor operator mistake. Lost ${lost} hrs. Wages and fuel still paid.`);

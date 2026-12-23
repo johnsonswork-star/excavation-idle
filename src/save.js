@@ -4,7 +4,7 @@
  */
 
 import { TUNE } from './tune.js';
-import { normalizeState } from './state.js';
+import { migrateSaveToV2, normalizeState } from './state.js';
 
 export const STORAGE_KEY = 'excavation-idle.save';
 
@@ -42,7 +42,7 @@ export function loadState(tune = TUNE) {
   try {
     const parsed = JSON.parse(rawText);
     if (!parsed || typeof parsed !== 'object') return null;
-    return normalizeState(parsed, Date.now(), tune);
+    return normalizeState(migrateSaveToV2(parsed, tune), Date.now(), tune);
   } catch {
     return null;
   }

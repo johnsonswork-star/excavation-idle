@@ -22,6 +22,7 @@ import {
   computeOfflineElapsedMs,
 } from './save.js';
 import * as Sim from './sim.js';
+import * as Office from './office.js';
 import { mountUI, renderUI } from './ui.js';
 
 const TICK_MS = 200;
@@ -516,6 +517,8 @@ window.__ei = {
   getLastOfflineElapsedMs: () => lastOfflineElapsedMs,
   TUNE,
   actions,
+  office: Office,
+  Office,
 };
 
 boot();
