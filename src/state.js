@@ -121,9 +121,16 @@ export function skillTierFromHours(hours, tune = TUNE) {
  */
 export function generateCandidatePool(tune = TUNE, rng = Math.random, seedOffset = 0) {
   const names = tune.candidateNamePool;
+  const usedNames = new Set();
   return tune.operatorTierOrder.map((tierId, index) => {
     const tier = tune.operatorTiers[tierId];
-    const nameIndex = Math.floor(rng() * names.length + seedOffset + index) % names.length;
+    let nameIndex = Math.floor(rng() * names.length + seedOffset + index) % names.length;
+    let guard = 0;
+    while (usedNames.has(names[nameIndex]) && guard < names.length) {
+      nameIndex = (nameIndex + 1) % names.length;
+      guard += 1;
+    }
+    usedNames.add(names[nameIndex]);
     const machineType = tune.startingMachineType;
     return {
       id: `cand-${tierId}-${seedOffset}-${index}`,

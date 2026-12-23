@@ -8,7 +8,8 @@ import {
   getOperatorRates,
 } from '../src/sim.js';
 import { always, candidateByTier, freshState, sequence, startJob } from './helpers.mjs';
-import { setupJob } from '../src/sim.js';
+import { setupJob, createSeededRng } from '../src/sim.js';
+import { generateCandidatePool } from '../src/state.js';
 
 describe('3-tier hiring pool, strikes, raise, and walkout', () => {
   it('presents Beginner, Intermediate, and Experienced candidates', () => {
@@ -21,6 +22,16 @@ describe('3-tier hiring pool, strikes, raise, and walkout', () => {
     assert.equal(candidateByTier(state, 'beginner').wage, 16);
     assert.equal(candidateByTier(state, 'intermediate').wage, 20);
     assert.equal(candidateByTier(state, 'experienced').wage, 25);
+  });
+
+  it('never repeats candidate names across beginner, intermediate, and experienced cards', () => {
+    for (let seed = 1; seed <= 80; seed += 1) {
+      const pool = generateCandidatePool(TUNE, createSeededRng(seed), seed);
+      const names = pool.map((entry) => entry.name);
+      assert.equal(new Set(names).size, names.length, `duplicate names for seed ${seed}: ${names.join(', ')}`);
+    }
+    const collided = generateCandidatePool(TUNE, () => 0, 0);
+    assert.equal(new Set(collided.map((entry) => entry.name)).size, 3);
   });
 
   it('applies hire fee and tier speed', () => {
