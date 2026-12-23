@@ -1,7 +1,7 @@
 {
   "version": 1,
   "job": "Job 01: Oak Creek House Pad",
-  "notes": "Illustrated Level 1 assets. Keys are stable for the UI. Alias keys match the scaffold stub.",
+  "notes": "Illustrated Level 1 assets. Keys are stable for the UI. Alias keys match the scaffold stub. Equipment sprites, ground textures, and operator portraits are realistic illustrated PNGs. machine.skidSteer points at sprite.skidStandard. crew.operator points at portrait.operatorIntermediate.",
   "assets": {
     "pad.stage0": {
       "key": "pad.stage0",
@@ -56,22 +56,23 @@
     "machine.skidSteer": {
       "key": "machine.skidSteer",
       "label": "Skid Steer",
-      "path": "art/machines/skid-steer.svg",
+      "path": "art/sprites/skid-standard.png",
       "category": "machine",
-      "width": 240,
-      "height": 180,
-      "format": "svg",
-      "alt": "Level 1 safety-orange skid steer loader with cab cage, lift arms, bucket, and tires"
+      "width": 528,
+      "height": 337,
+      "format": "png",
+      "facing": "right",
+      "alt": "Standard commercial diesel skid steer with cab, lift arms, bucket, and tracks, facing right"
     },
     "crew.operator": {
       "key": "crew.operator",
       "label": "Operator",
-      "path": "art/crew/operator.svg",
+      "path": "art/portraits/operator-intermediate.png",
       "category": "crew",
-      "width": 128,
-      "height": 128,
-      "format": "svg",
-      "alt": "Laborer operator wearing a hard hat and hi-vis vest over a work shirt"
+      "width": 384,
+      "height": 384,
+      "format": "png",
+      "alt": "Intermediate operator in a dusty hard hat and hi-vis vest on a North Texas jobsite"
     },
     "ui.cash": {
       "key": "ui.cash",
@@ -282,6 +283,124 @@
       "height": 48,
       "format": "svg",
       "alt": "Site Inbox clipboard tray"
+    },
+    "sprite.skidLoud": {
+      "key": "sprite.skidLoud",
+      "label": "Loud Cheap Diesel Skid Steer",
+      "path": "art/sprites/skid-loud.png",
+      "category": "sprite",
+      "width": 528,
+      "height": 344,
+      "format": "png",
+      "facing": "right",
+      "alt": "Weathered older diesel skid steer with rust, dirt, cab cage, bucket, and tires, facing right"
+    },
+    "sprite.skidStandard": {
+      "key": "sprite.skidStandard",
+      "label": "Standard Diesel Skid Steer",
+      "path": "art/sprites/skid-standard.png",
+      "category": "sprite",
+      "width": 528,
+      "height": 337,
+      "format": "png",
+      "facing": "right",
+      "alt": "Clean yellow commercial diesel skid steer with cab, lift arms, bucket, and tracks, facing right"
+    },
+    "sprite.skidElectric": {
+      "key": "sprite.skidElectric",
+      "label": "Silent Electric Skid Steer",
+      "path": "art/sprites/skid-electric.png",
+      "category": "sprite",
+      "width": 528,
+      "height": 302,
+      "format": "png",
+      "facing": "right",
+      "alt": "Modern electric skid steer in white and charcoal with teal accents, cab, bucket, and tracks, facing right"
+    },
+    "sprite.dumpTruck": {
+      "key": "sprite.dumpTruck",
+      "label": "Dump Truck",
+      "path": "art/sprites/dump-truck.png",
+      "category": "sprite",
+      "width": 656,
+      "height": 309,
+      "format": "png",
+      "facing": "right",
+      "alt": "Weathered North Texas tandem-axle dump truck with dusty white cab and steel bed, facing right"
+    },
+    "texture.groundGrass": {
+      "key": "texture.groundGrass",
+      "label": "Grass Ground",
+      "path": "art/textures/ground-grass.png",
+      "category": "texture",
+      "width": 512,
+      "height": 512,
+      "format": "png",
+      "tileable": true,
+      "alt": "Seamless top-down North Texas grass and dry turf texture"
+    },
+    "texture.groundTopsoil": {
+      "key": "texture.groundTopsoil",
+      "label": "Topsoil Ground",
+      "path": "art/textures/ground-topsoil.png",
+      "category": "texture",
+      "width": 512,
+      "height": 512,
+      "format": "png",
+      "tileable": true,
+      "alt": "Seamless top-down dark freshly cut topsoil texture"
+    },
+    "texture.groundCaliche": {
+      "key": "texture.groundCaliche",
+      "label": "Caliche Ground",
+      "path": "art/textures/ground-caliche.png",
+      "category": "texture",
+      "width": 512,
+      "height": 512,
+      "format": "png",
+      "tileable": true,
+      "alt": "Seamless top-down crushed caliche and limestone gravel texture"
+    },
+    "texture.groundCompacted": {
+      "key": "texture.groundCompacted",
+      "label": "Compacted Pad Ground",
+      "path": "art/textures/ground-compacted.png",
+      "category": "texture",
+      "width": 512,
+      "height": 512,
+      "format": "png",
+      "tileable": true,
+      "alt": "Seamless top-down smooth compacted light-tan pad texture"
+    },
+    "portrait.operatorBeginner": {
+      "key": "portrait.operatorBeginner",
+      "label": "Beginner Operator",
+      "path": "art/portraits/operator-beginner.png",
+      "category": "portrait",
+      "width": 384,
+      "height": 384,
+      "format": "png",
+      "alt": "Young beginner operator smiling in a yellow hard hat and hi-vis vest on a jobsite"
+    },
+    "portrait.operatorIntermediate": {
+      "key": "portrait.operatorIntermediate",
+      "label": "Intermediate Operator",
+      "path": "art/portraits/operator-intermediate.png",
+      "category": "portrait",
+      "width": 384,
+      "height": 384,
+      "format": "png",
+      "alt": "Intermediate operator in a dusty hard hat and hi-vis vest on a North Texas jobsite"
+    },
+    "portrait.operatorExperienced": {
+      "key": "portrait.operatorExperienced",
+      "label": "Experienced Operator",
+      "path": "art/portraits/operator-experienced.png",
+      "category": "portrait",
+      "width": 384,
+      "height": 384,
+      "format": "png",
+      "alt": "Experienced operator in a worn hard hat and hi-vis vest with a weathered jobsite behind him"
     }
   }
 }
