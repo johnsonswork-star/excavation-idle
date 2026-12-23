@@ -64,9 +64,9 @@ const PAD_STAGE_LABELS = [
 const PNG = ['.', 'p', 'n', 'g'].join('');
 
 const PORTRAIT_FALLBACKS = {
-  beginner: `art/portraits/beginner${PNG}`,
-  intermediate: `art/portraits/intermediate${PNG}`,
-  experienced: `art/portraits/experienced${PNG}`,
+  beginner: `art/portraits/operator-beginner${PNG}`,
+  intermediate: `art/portraits/operator-intermediate${PNG}`,
+  experienced: `art/portraits/operator-experienced${PNG}`,
 };
 
 const MACHINE_SPRITE_FALLBACKS = {
@@ -1336,7 +1336,7 @@ function listedArtPath(keys, fallback) {
       if (entry && entry.path) return entry.path;
     }
   }
-  if (fallback && manifestPaths().has(fallback)) return fallback;
+  if (fallback) return fallback;
   return '';
 }
 
@@ -1347,7 +1347,13 @@ function machineSpriteKeys(tier) {
 }
 
 function portraitKeys(tier) {
-  return [`portrait.${tier}`, `portraits.${tier}`, `crew.${tier}`];
+  if (tier === 'beginner') {
+    return ['portrait.operatorBeginner', 'portrait.beginner', 'portraits.operatorBeginner', 'portraits.beginner', 'crew.beginner'];
+  }
+  if (tier === 'experienced') {
+    return ['portrait.operatorExperienced', 'portrait.experienced', 'portraits.operatorExperienced', 'portraits.experienced', 'crew.experienced'];
+  }
+  return ['portrait.operatorIntermediate', 'portrait.intermediate', 'portraits.operatorIntermediate', 'portraits.intermediate', 'crew.intermediate', 'crew.operator'];
 }
 
 function skidSteerSvg(tier) {

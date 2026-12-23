@@ -1151,7 +1151,27 @@ function charge(state, amount, ledgerKey, message) {
     state.ledger[ledgerKey] += amount;
   }
   if (message) logEvent(state, 'cost', message);
-  checkBankruptcy(state, TUNE, message || ledgerKey || 'Cost');
+  checkBankruptcy(state, TUNE, message || ledgerCostLabel(ledgerKey) || 'Cost');
+}
+
+function ledgerCostLabel(ledgerKey) {
+  const labels = {
+    permit: 'Permit fees',
+    safetyPrep: 'Site safety setup',
+    machineUpfront: 'Machine rental or electric upfront',
+    hireFees: 'Operator hire fees',
+    wages: 'Operator wages',
+    fuel: 'Fuel',
+    wear: 'Wear and maintenance',
+    bribes: 'Neighbor bribes',
+    noiseFines: 'Noise citations',
+    vipFines: 'VIP / HOA President fine',
+    unpermittedFines: 'Unpermitted stop-work fine',
+    safetyFines: 'Site safety fines',
+    utilityWater: 'Water line strike',
+    utilityElectric: 'Electrical line strike',
+  };
+  return labels[ledgerKey] || ledgerKey || '';
 }
 
 function credit(state, amount, ledgerKey, message) {

@@ -28,6 +28,8 @@ describe('offline catch-up, bankruptcy, reset, and economy', () => {
     assert.ok(state.jobAutopsy);
     assert.ok(Array.isArray(state.jobAutopsy.topCostHits));
     assert.ok(state.jobAutopsy.topCostHits.length > 0);
+    assert.equal(state.jobAutopsy.reason, 'Operator wages');
+    assert.ok(state.jobAutopsy.topCostHits.some((hit) => hit.label === 'Operator wages'));
   });
 
   it('fails when the operator quits and cash is below the $100 rehire floor', () => {

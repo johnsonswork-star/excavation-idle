@@ -21,13 +21,19 @@ const SPRITE_FALLBACKS = {
 };
 
 const TEXTURE_FALLBACKS = {
-  grass: `art/textures/grass${PNG}`,
-  cut: `art/textures/cut-earth${PNG}`,
-  topsoil: `art/textures/topsoil${PNG}`,
-  caliche: `art/textures/caliche${PNG}`,
-  gravel: `art/textures/gravel${PNG}`,
-  packed: `art/textures/compacted-pad${PNG}`,
+  grass: `art/textures/ground-grass${PNG}`,
+  cut: `art/textures/ground-topsoil${PNG}`,
+  topsoil: `art/textures/ground-topsoil${PNG}`,
+  caliche: `art/textures/ground-caliche${PNG}`,
+  gravel: `art/textures/ground-caliche${PNG}`,
+  packed: `art/textures/ground-compacted${PNG}`,
 };
+
+const SKID_DRAW_W = 138;
+const SKID_DRAW_H = 88;
+const TRUCK_DRAW_W = 162;
+const TRUCK_DRAW_H = 78;
+const TEXTURE_TILE = 112;
 
 /** @type {HTMLCanvasElement|null} */
 let canvas = null;
@@ -47,6 +53,9 @@ const images = {
   textures: {},
 };
 const missing = new Set();
+const patterns = {};
+let lastMachineBox = null;
+let lastTruckBox = null;
 
 const machine = {
   x: 70,
@@ -249,11 +258,13 @@ function layout() {
     lotTop: skyH - 6,
     pad,
     groundY,
-    park: { x: portrait ? w * 0.22 : w * 0.16, y: groundY + (portrait ? 18 : 10) },
-    entry: { x: portrait ? w * 0.16 : w * 0.10, y: h * 0.86 },
-    truckWait: { x: portrait ? Math.max(118, pad.x + 96) : pad.x + 18, y: groundY + 8 },
-    truckDump: { x: portrait ? Math.max(128, pad.x + 108) : pad.x + pad.w * 0.22, y: pad.y + pad.h + 10 },
-    spoil: { x: pad.x - (portrait ? w * 0.02 : 28), y: pad.y + pad.h * 0.72 },
+    park: { x: portrait ? w * 0.78 : w * 0.84, y: pad.y + pad.h * 0.42 },
+    entry: { x: portrait ? w * 0.18 : w * 0.12, y: h * 0.90 },
+    truckLaneY: portrait ? h * 0.86 : h * 0.82,
+    truckWait: { x: portrait ? pad.x + pad.w * 0.22 : pad.x + 24, y: portrait ? h * 0.86 : h * 0.82 },
+    truckDump: { x: portrait ? pad.x + pad.w * 0.30 : pad.x + pad.w * 0.28, y: portrait ? h * 0.86 : h * 0.82 },
+    skidHold: { x: pad.x + pad.w * 0.78, y: pad.y + pad.h * 0.38 },
+    spoil: { x: pad.x - (portrait ? w * 0.01 : 18), y: pad.y + pad.h * 0.46 },
     fenceX: portrait ? w * 0.06 : w * 0.08,
   };
 }
@@ -393,6 +404,14 @@ function stepScene(state, dt) {
     canvas.dataset.pack = String(packCount());
     canvas.dataset.truckLoad = truck.load.toFixed(2);
     canvas.dataset.bucketFill = machine.bucketFill.toFixed(2);
+    canvas.dataset.texGrass = textureWidth('grass');
+    canvas.dataset.texTopsoil = textureWidth('topsoil') || textureWidth('cut');
+    canvas.dataset.texCaliche = textureWidth('caliche');
+    canvas.dataset.texCompacted = textureWidth('packed');
+    canvas.dataset.texturesUsed = texturesReady() ? 'true' : 'false';
+    canvas.dataset.skidBox = lastMachineBox ? boxAttr(lastMachineBox) : '';
+    canvas.dataset.truckBox = lastTruckBox ? boxAttr(lastTruckBox) : '';
+    canvas.dataset.overlap = boxesOverlap(lastMachineBox, lastTruckBox) ? 'true' : 'false';
   }
   cueWorkSfx();
 }
@@ -422,11 +441,39 @@ function parkMachine(site, dt) {
   machine.bucketFill += (0 - machine.bucketFill) * Math.min(1, dt * 3);
 }
 
+function truckOnSite(site) {
+  return Boolean(truck.active && truck.mode !== 'idle' && truck.x > -90 && truck.x < site.w + 50);
+}
+
+function shouldHoldForTruck(phase, site) {
+  if (!truckOnSite(site)) return false;
+  if (phase === 2) {
+    return truck.mode === 'arriving' || truck.mode === 'dumping' || truck.mode === 'leaving';
+  }
+  return false;
+}
+
+function holdSkidClear(site, speed) {
+  machine.state = 'holding';
+  machine.parked = false;
+  moveMachine(site.skidHold.x, site.skidHold.y, speed);
+  machine.boom += (0.14 - machine.boom) * 0.18;
+  machine.bucket += (0.12 - machine.bucket) * 0.18;
+  machine.bucketFill += (0 - machine.bucketFill) * 0.2;
+}
+
 function stepWork(state, phase, progress, dt, rate, site) {
   void state;
   const speed = (phase >= 3 ? 92 : 78) * (0.82 + rate * 0.16);
   machine.stateT += dt * rate;
   machine._dt = dt;
+
+  if (shouldHoldForTruck(phase, site)) {
+    holdSkidClear(site, speed);
+    emitTravelDust(phase, rate);
+    emitExhaust(rate);
+    return;
+  }
 
   if (phase <= 0) {
     stepMobilize(progress, dt, rate, site, speed);
@@ -462,8 +509,8 @@ function stepExcavate(progress, dt, rate, site, speed) {
   machine.cutIndex = index;
   const cell = cellRect(index, pad);
   const dumpAtTruck = truck.active && truck.mode === 'waiting' && truck.load < 0.98;
-  const dumpX = dumpAtTruck ? truck.x + 46 : site.spoil.x + 18;
-  const dumpY = dumpAtTruck ? truck.y - 10 : site.spoil.y;
+  const dumpX = dumpAtTruck ? Math.min(site.pad.x + site.pad.w * 0.42, truck.x + 18) : site.spoil.x + 10;
+  const dumpY = dumpAtTruck ? site.pad.y + site.pad.h - 4 : site.spoil.y;
 
   if (machine.state === 'parked' || machine.state === 'mobilizing' || machine.state === 'spreading' || machine.state === 'compacting') {
     machine.state = 'toCut';
@@ -532,16 +579,16 @@ function stepSpread(progress, dt, rate, site, speed) {
   void progress;
   const pad = site.pad;
   if (calicheMound < 0.08 && truck.mode !== 'dumping' && baseCount() < CELL_COUNT) {
-    machine.state = 'toDump';
-    moveMachine(site.truckDump.x + 70, site.truckDump.y + 16, speed);
+    machine.state = 'holding';
+    moveMachine(site.skidHold.x, site.skidHold.y, speed);
     machine.boom = 0.2;
     return;
   }
 
   const index = nextUnspreadIndex();
   const cell = cellRect(index, pad);
-  const moundX = site.truckDump.x + 28;
-  const moundY = site.pad.y + site.pad.h - 8;
+  const moundX = site.pad.x + site.pad.w * 0.28;
+  const moundY = site.pad.y + site.pad.h - 10;
 
   if (machine.state !== 'toCut' && machine.state !== 'digging' && machine.state !== 'backingOut' && machine.state !== 'spreading') {
     machine.state = 'toCut';
@@ -634,10 +681,59 @@ function near(x, y, tx, ty, r) {
 }
 
 function clampMachineToSite(site) {
-  machine.x = Math.max(28, Math.min(site.w - 28, machine.x));
-  machine.y = Math.max(site.lotTop + 36, Math.min(site.h - 28, machine.y));
+  machine.x = Math.max(52, Math.min(site.w - 52, machine.x));
+  machine.y = Math.max(site.lotTop + 48, Math.min(site.h - 36, machine.y));
   machine.facing = machine.facing < 0 ? -1 : 1;
   truck.facing = 1;
+  separateVehicles(site);
+}
+
+function machineBox() {
+  return {
+    x: machine.x - SKID_DRAW_W * 0.42,
+    y: machine.y - SKID_DRAW_H * 0.78,
+    w: SKID_DRAW_W,
+    h: SKID_DRAW_H,
+  };
+}
+
+function truckBox() {
+  if (!truck.active) return null;
+  return {
+    x: truck.x - TRUCK_DRAW_W * 0.34,
+    y: truck.y - TRUCK_DRAW_H * 0.78,
+    w: TRUCK_DRAW_W,
+    h: TRUCK_DRAW_H,
+  };
+}
+
+function boxesOverlap(a, b) {
+  if (!a || !b) return false;
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function boxAttr(box) {
+  return [box.x, box.y, box.w, box.h].map((n) => Math.round(n)).join(',');
+}
+
+function separateVehicles(site) {
+  if (!truckOnSite(site)) return;
+  const gap = 10;
+  let guard = 0;
+  while (boxesOverlap(machineBox(), truckBox()) && guard < 24) {
+    guard += 1;
+    machine.y -= 6;
+    if (machine.y < site.pad.y + 18) {
+      machine.x = site.skidHold.x;
+      machine.y = site.skidHold.y;
+      break;
+    }
+  }
+  if (boxesOverlap(machineBox(), truckBox())) {
+    machine.x = site.skidHold.x;
+    machine.y = site.skidHold.y;
+  }
+  void gap;
 }
 
 function stepTruck(phase, progress, dt, rate, site) {
@@ -855,7 +951,7 @@ function drawLot(site, light) {
     ctx.beginPath();
     ctx.rect(0, site.lotTop, site.w, site.h - site.lotTop);
     ctx.clip();
-    paintTexture(grass, 0, site.lotTop, site.w, site.h - site.lotTop, 180);
+    paintTexture(grass, 0, site.lotTop, site.w, site.h - site.lotTop, TEXTURE_TILE);
     ctx.restore();
   } else {
     ctx.fillStyle = light === 'night' ? '#3d4a2c' : '#6b8f3e';
@@ -866,14 +962,22 @@ function drawLot(site, light) {
     }
   }
 
-  ctx.fillStyle = light === 'night' ? '#4a3a28' : '#8a6a42';
+  ctx.save();
   ctx.beginPath();
   ctx.moveTo(0, site.groundY + 8);
   ctx.lineTo(site.w * 0.34, site.groundY + 8);
   ctx.lineTo(site.w * 0.42, site.h);
   ctx.lineTo(0, site.h);
   ctx.closePath();
-  ctx.fill();
+  ctx.clip();
+  const driveway = images.textures.caliche || images.textures.gravel;
+  if (driveway) {
+    paintTexture(driveway, 0, site.groundY, site.w * 0.46, site.h - site.groundY, TEXTURE_TILE);
+  } else {
+    ctx.fillStyle = light === 'night' ? '#4a3a28' : '#8a6a42';
+    ctx.fillRect(0, site.groundY, site.w * 0.46, site.h - site.groundY);
+  }
+  ctx.restore();
 }
 
 function drawPad(site, phase, progress, state) {
@@ -924,7 +1028,7 @@ function drawPad(site, phase, progress, state) {
 
 function fillCell(rect, texture, base, accent) {
   if (texture) {
-    paintTexture(texture, rect.x, rect.y, rect.w + 0.5, rect.h + 0.5, 90);
+    paintTexture(texture, rect.x, rect.y, rect.w + 0.5, rect.h + 0.5, 96);
   } else {
     ctx.fillStyle = base;
     ctx.fillRect(rect.x, rect.y, rect.w + 0.5, rect.h + 0.5);
@@ -935,7 +1039,38 @@ function fillCell(rect, texture, base, accent) {
   }
 }
 
+function texturePattern(img, tile) {
+  if (!img || !ctx) return null;
+  const key = `${img.src}|${tile}`;
+  if (patterns[key]) return patterns[key];
+  const scale = tile / Math.max(1, img.naturalWidth || img.width || 512);
+  const pattern = ctx.createPattern(img, 'repeat');
+  if (pattern && typeof pattern.setTransform === 'function' && typeof DOMMatrix === 'function') {
+    pattern.setTransform(new DOMMatrix().scale(scale, scale));
+    patterns[key] = pattern;
+    return pattern;
+  }
+  const tileCanvas = document.createElement('canvas');
+  tileCanvas.width = tile;
+  tileCanvas.height = tile;
+  const tileCtx = tileCanvas.getContext('2d');
+  tileCtx.imageSmoothingEnabled = true;
+  tileCtx.imageSmoothingQuality = 'high';
+  tileCtx.drawImage(img, 0, 0, tile, tile);
+  const tiled = ctx.createPattern(tileCanvas, 'repeat');
+  patterns[key] = tiled;
+  return tiled;
+}
+
 function paintTexture(img, x, y, w, h, tile) {
+  const pattern = texturePattern(img, tile);
+  if (pattern) {
+    ctx.save();
+    ctx.fillStyle = pattern;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+    return;
+  }
   const tw = tile;
   const th = tile;
   for (let yy = y; yy < y + h; yy += th) {
@@ -943,6 +1078,18 @@ function paintTexture(img, x, y, w, h, tile) {
       ctx.drawImage(img, xx, yy, tw, th);
     }
   }
+}
+
+function textureWidth(id) {
+  const img = images.textures[id];
+  return img && img.naturalWidth > 0 ? String(img.naturalWidth) : '0';
+}
+
+function texturesReady() {
+  return ['grass', 'topsoil', 'caliche', 'packed'].every((id) => {
+    const img = images.textures[id] || (id === 'topsoil' ? images.textures.cut : null);
+    return Boolean(img && img.complete && img.naturalWidth > 0);
+  });
 }
 
 function drawFence(site) {
@@ -979,24 +1126,70 @@ function drawStakes(site, phase, progress) {
   });
 }
 
+function moundPath(x, y, rx, ry) {
+  ctx.beginPath();
+  ctx.moveTo(x - rx * 0.92, y + ry * 0.18);
+  ctx.bezierCurveTo(x - rx * 1.05, y - ry * 0.35, x - rx * 0.42, y - ry * 1.12, x - rx * 0.08, y - ry * 0.92);
+  ctx.bezierCurveTo(x + rx * 0.28, y - ry * 1.22, x + rx * 0.72, y - ry * 0.78, x + rx * 0.96, y - ry * 0.18);
+  ctx.bezierCurveTo(x + rx * 1.08, y + ry * 0.28, x + rx * 0.62, y + ry * 0.92, x + rx * 0.08, y + ry * 0.78);
+  ctx.bezierCurveTo(x - rx * 0.38, y + ry * 0.98, x - rx * 0.88, y + ry * 0.62, x - rx * 0.92, y + ry * 0.18);
+  ctx.closePath();
+}
+
+function drawTexturedMound(x, y, rx, ry, texture, fallback) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(28, 18, 10, 0.30)';
+  ctx.beginPath();
+  ctx.ellipse(x + rx * 0.12, y + ry * 0.42, rx * 1.08, ry * 0.48, 0.08, 0, Math.PI * 2);
+  ctx.fill();
+  moundPath(x, y, rx, ry);
+  ctx.clip();
+  if (texture) {
+    paintTexture(texture, x - rx * 1.2, y - ry * 1.4, rx * 2.5, ry * 2.8, 88);
+  } else {
+    ctx.fillStyle = fallback;
+    ctx.fillRect(x - rx * 1.2, y - ry * 1.4, rx * 2.5, ry * 2.8);
+  }
+  const light = ctx.createLinearGradient(x - rx, y - ry, x + rx, y + ry);
+  light.addColorStop(0, 'rgba(255, 228, 176, 0.34)');
+  light.addColorStop(0.42, 'rgba(255, 228, 176, 0.04)');
+  light.addColorStop(1, 'rgba(24, 14, 8, 0.32)');
+  ctx.fillStyle = light;
+  ctx.fillRect(x - rx * 1.2, y - ry * 1.4, rx * 2.5, ry * 2.8);
+  ctx.restore();
+}
+
 function drawSpoilAndPiles(site, phase, progress) {
   const spoil = phase > 1 ? 1 : phase === 1 ? Math.max(progress, cutCount() / CELL_COUNT) : 0;
   if (spoil > 0.02) {
-    ctx.fillStyle = '#3f2a1c';
-    ctx.beginPath();
-    ctx.ellipse(site.spoil.x, site.spoil.y, 22 + spoil * 28, 10 + spoil * 14, -0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#5a3b24';
-    ctx.beginPath();
-    ctx.ellipse(site.spoil.x + 8, site.spoil.y - 8, 12 + spoil * 14, 7 + spoil * 8, -0.15, 0, Math.PI * 2);
-    ctx.fill();
+    const topsoil = images.textures.topsoil || images.textures.cut;
+    drawTexturedMound(
+      site.spoil.x,
+      site.spoil.y,
+      24 + spoil * 30,
+      14 + spoil * 16,
+      topsoil,
+      '#3f2a1c',
+    );
+    drawTexturedMound(
+      site.spoil.x + 10,
+      site.spoil.y - 10,
+      14 + spoil * 16,
+      9 + spoil * 9,
+      topsoil,
+      '#5a3b24',
+    );
   }
-  if (calicheMound > 0.04 || (phase === 2 && baseCount() < CELL_COUNT && truck.mode === 'dumping')) {
-    const mound = Math.max(calicheMound, 0.12);
-    ctx.fillStyle = '#d4bc90';
-    ctx.beginPath();
-    ctx.ellipse(site.truckDump.x + 30, site.pad.y + site.pad.h - 4, 16 + mound * 22, 8 + mound * 10, 0.1, 0, Math.PI * 2);
-    ctx.fill();
+  if (calicheMound > 0.04 || (phase === 2 && baseCount() < CELL_COUNT)) {
+    const mound = Math.max(calicheMound, phase === 2 && baseCount() < CELL_COUNT ? 0.42 : 0.12);
+    drawTexturedMound(
+      site.pad.x + site.pad.w * 0.22,
+      site.pad.y + site.pad.h + 8,
+      20 + mound * 26,
+      11 + mound * 13,
+      images.textures.caliche || images.textures.gravel,
+      '#d4bc90',
+    );
   }
 }
 
@@ -1043,22 +1236,24 @@ function drawTrailer(site, progress) {
 
 function drawTruck(site) {
   void site;
+  lastTruckBox = null;
   if (!truck.active) return;
   if (truck.x < -100 || truck.x > (Number(canvas.dataset.cssWidth) || 640) + 90) return;
+  lastTruckBox = truckBox();
   ctx.save();
   ctx.translate(truck.x, truck.y);
   ctx.scale(truck.facing < 0 ? -1 : 1, 1);
-  ctx.fillStyle = 'rgba(40, 28, 18, 0.28)';
+  ctx.fillStyle = 'rgba(40, 28, 18, 0.30)';
   ctx.beginPath();
-  ctx.ellipse(18, 16, 42, 8, 0, 0, Math.PI * 2);
+  ctx.ellipse(22, 18, 62, 11, 0, 0, Math.PI * 2);
   ctx.fill();
 
   const sprite = images.sprites.truck;
   if (sprite) {
-    ctx.drawImage(sprite, -36, -46, 108, 64);
+    ctx.drawImage(sprite, -TRUCK_DRAW_W * 0.34, -TRUCK_DRAW_H * 0.78, TRUCK_DRAW_W, TRUCK_DRAW_H);
     if (truck.load > 0.04) {
       ctx.fillStyle = truck.loadKind === 'caliche' ? '#d8c49a' : '#3a281c';
-      ctx.fillRect(8, -28 - truck.load * 8, 40, 6 + truck.load * 10);
+      ctx.fillRect(12, -36 - truck.load * 10, 58, 8 + truck.load * 12);
     }
   } else {
     drawTruckFallback();
@@ -1101,21 +1296,22 @@ function drawTruckFallback() {
 
 function drawMachine(state, site) {
   void site;
+  lastMachineBox = machineBox();
   const tier = machineTier(state);
   ctx.save();
   ctx.translate(machine.x, machine.y);
   ctx.scale(machine.facing < 0 ? -1 : 1, 1);
-  ctx.fillStyle = 'rgba(40, 28, 18, 0.32)';
+  ctx.fillStyle = 'rgba(40, 28, 18, 0.34)';
   ctx.beginPath();
-  ctx.ellipse(2, 14, 28, 8, 0, 0, Math.PI * 2);
+  ctx.ellipse(4, 16, 42, 11, 0, 0, Math.PI * 2);
   ctx.fill();
 
   const sprite = images.sprites[tier];
   if (sprite) {
-    ctx.drawImage(sprite, -40, -42, 92, 62);
+    ctx.drawImage(sprite, -SKID_DRAW_W * 0.42, -SKID_DRAW_H * 0.78, SKID_DRAW_W, SKID_DRAW_H);
     if (machine.bucketFill > 0.08) {
       ctx.fillStyle = machine.state === 'spreading' || latestPhase() === 2 ? '#d8c49a' : '#3a281c';
-      ctx.fillRect(22, -8 - machine.bucketFill * 4, 16, 5 + machine.bucketFill * 6);
+      ctx.fillRect(32, -10 - machine.bucketFill * 5, 22, 6 + machine.bucketFill * 8);
     }
   } else {
     drawMachineFallback(tier);
@@ -1276,6 +1472,7 @@ function requestArt() {
     })
     .catch(() => {
       artManifest = null;
+      loadListedArt();
     });
 }
 
@@ -1306,9 +1503,7 @@ function manifestPathFor(keys, fallback) {
       if (entry && entry.path) return entry.path;
     }
   }
-  const listed = manifestPaths();
-  if (listed.has(fallback)) return fallback;
-  return '';
+  return fallback || '';
 }
 
 function loadListedArt() {
@@ -1326,12 +1521,12 @@ function loadListedArt() {
   });
 
   const textureKeys = {
-    grass: ['texture.grass', 'textures.grass'],
-    cut: ['texture.cutEarth', 'texture.cut', 'textures.cutEarth'],
-    topsoil: ['texture.topsoil', 'textures.topsoil'],
-    caliche: ['texture.caliche', 'textures.caliche'],
-    gravel: ['texture.gravel', 'textures.gravel'],
-    packed: ['texture.compacted', 'texture.compactedPad', 'textures.compacted'],
+    grass: ['texture.groundGrass', 'texture.grass', 'textures.groundGrass', 'textures.grass'],
+    cut: ['texture.groundTopsoil', 'texture.cutEarth', 'texture.cut', 'texture.topsoil', 'textures.cutEarth'],
+    topsoil: ['texture.groundTopsoil', 'texture.topsoil', 'textures.groundTopsoil', 'textures.topsoil'],
+    caliche: ['texture.groundCaliche', 'texture.caliche', 'textures.groundCaliche', 'textures.caliche'],
+    gravel: ['texture.groundCaliche', 'texture.gravel', 'textures.gravel'],
+    packed: ['texture.groundCompacted', 'texture.compacted', 'texture.compactedPad', 'textures.groundCompacted', 'textures.compacted'],
   };
   Object.keys(TEXTURE_FALLBACKS).forEach((id) => {
     const path = manifestPathFor(textureKeys[id], TEXTURE_FALLBACKS[id]);
