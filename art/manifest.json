@@ -328,6 +328,28 @@
       "facing": "right",
       "alt": "Weathered North Texas tandem-axle dump truck with dusty white cab and steel bed, facing right"
     },
+    "sprite.miniExcavator": {
+      "key": "sprite.miniExcavator",
+      "label": "3.5T Mini Excavator",
+      "path": "art/sprites/mini-excavator.png",
+      "category": "sprite",
+      "width": 576,
+      "height": 375,
+      "format": "png",
+      "facing": "right",
+      "alt": "Yellow and charcoal 3.5T mini excavator with cab, boom, bucket, blade, and tracks, facing right"
+    },
+    "sprite.compactDozer": {
+      "key": "sprite.compactDozer",
+      "label": "Compact Dozer",
+      "path": "art/sprites/compact-dozer.png",
+      "category": "sprite",
+      "width": 592,
+      "height": 398,
+      "format": "png",
+      "facing": "right",
+      "alt": "Yellow compact dozer with enclosed cab, front blade, and tracks, facing right"
+    },
     "texture.groundGrass": {
       "key": "texture.groundGrass",
       "label": "Grass Ground",
