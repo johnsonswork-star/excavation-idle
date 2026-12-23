@@ -78,7 +78,13 @@ const actions = {
     commit(applyHire(state, candidateId));
   },
   retryJob() {
-    commit(applyRetry(state));
+    commit(Office.retryJobFromOffice(state, TUNE, Math.random));
+  },
+  returnToOffice() {
+    commit(applyReturnToOffice(state));
+  },
+  startFresh() {
+    commit(Office.newCompany(TUNE, Math.random));
   },
   logSiteCheck() {
     if (typeof Sim.logSiteCheck === 'function') {
@@ -93,6 +99,28 @@ const actions = {
   },
   startJob() {
     commit(applyStartJob(state));
+  },
+  launchJob(options) {
+    const pooled = ensurePool(state);
+    commit(Office.launchJob(pooled, options || {}, TUNE, Math.random));
+  },
+  purchaseMachine(machineId) {
+    commit(Office.purchaseMachine(state, machineId, TUNE));
+  },
+  purchaseUpgrade(upgradeId) {
+    commit(Office.purchaseUpgrade(state, upgradeId, TUNE));
+  },
+  approveOfficeRaise(operatorId) {
+    commit(Office.approveOfficeRaise(state, operatorId, TUNE));
+  },
+  declineOfficeRaise(operatorId) {
+    commit(Office.declineOfficeRaise(state, operatorId, TUNE, Math.random));
+  },
+  hireRosterOperator(candidateId) {
+    commit(Office.hireRosterOperator(state, candidateId, TUNE));
+  },
+  refreshCandidatePool() {
+    commit(Office.refreshCandidatePool(state, TUNE, Math.random));
   },
   ensureCandidatePool() {
     const next = ensurePool(state);
@@ -406,24 +434,11 @@ function labelForChoice(item, choiceId) {
   return match ? match.label : choiceId;
 }
 
-function applyRetry(current) {
-  let next = callSim('retryJob', [current, TUNE], () => createInitialState(Date.now(), TUNE));
-  next = cloneState(next);
-  next.pendingHireId = null;
-  next.pendingHireFee = 0;
-  next.pendingPermitFee = 0;
-  next.pendingSafetyFee = 0;
-  next.pendingMachineFee = 0;
-  next.permitFeePaid = false;
-  next.safetyFeePaid = false;
-  next.machineFeePaid = false;
-  next.hireFeePaid = false;
-  next.setupOperatorHired = false;
-  next.jobStarted = false;
-  next.siteSafetySetup = false;
-  next.jobAutopsy = null;
-  next.winSummary = null;
-  return ensurePool(next);
+function applyReturnToOffice(current) {
+  if (current.jobStatus === JOB_STATUS.FAILED) {
+    return ensurePool(Office.retryJobFromOffice(current, TUNE, Math.random));
+  }
+  return ensurePool(Office.returnToOffice(current, TUNE, Math.random));
 }
 
 function boot() {

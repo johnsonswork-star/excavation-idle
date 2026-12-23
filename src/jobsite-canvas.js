@@ -17,7 +17,14 @@ const SPRITE_FALLBACKS = {
   loudDiesel: `art/sprites/skid-loud${PNG}`,
   standardDiesel: `art/sprites/skid-standard${PNG}`,
   electric: `art/sprites/skid-electric${PNG}`,
+  miniExcavator: `art/sprites/mini-excavator${PNG}`,
+  compactDozer: `art/sprites/compact-dozer${PNG}`,
   truck: `art/sprites/dump-truck${PNG}`,
+};
+
+const ASSET_SPRITE_FALLBACKS = {
+  miniExcavator: `assets/mini-excavator${PNG}`,
+  compactDozer: `assets/compact-dozer${PNG}`,
 };
 
 const TEXTURE_FALLBACKS = {
@@ -31,6 +38,10 @@ const TEXTURE_FALLBACKS = {
 
 const SKID_DRAW_W = 138;
 const SKID_DRAW_H = 88;
+const MINI_DRAW_W = 152;
+const MINI_DRAW_H = 100;
+const DOZER_DRAW_W = 158;
+const DOZER_DRAW_H = 106;
 const TRUCK_DRAW_W = 162;
 const TRUCK_DRAW_H = 78;
 const TRUCK_SPRITE_W = 656;
@@ -159,7 +170,8 @@ export function syncJobsiteCanvas(state) {
   if (hostEl && hostEl.clientWidth > 0) resizeCanvas();
   if (canvas && latest) {
     canvas.dataset.phase = String(latest.phaseIndex || 0);
-    canvas.dataset.tier = machineTier(latest);
+    canvas.dataset.tier = machineKind(latest);
+    canvas.dataset.machine = machineKind(latest);
   }
 }
 
@@ -206,6 +218,20 @@ function machineTier(state) {
     || (state.equipment && state.equipment[0] && (state.equipment[0].noiseTier || state.equipment[0].tier))
     || 'standardDiesel';
   return raw === 'silentElectric' ? 'electric' : raw;
+}
+
+function machineKind(state) {
+  const eq = state && state.equipment && state.equipment[0];
+  const id = (eq && (eq.machineId || eq.type)) || '';
+  if (id === 'miniExcavator' || (eq && eq.type === 'miniExcavator')) return 'miniExcavator';
+  if (id === 'compactDozer' || (eq && eq.type === 'compactDozer')) return 'compactDozer';
+  return machineTier(state);
+}
+
+function machineDrawSize(kind) {
+  if (kind === 'miniExcavator') return { w: MINI_DRAW_W, h: MINI_DRAW_H };
+  if (kind === 'compactDozer') return { w: DOZER_DRAW_W, h: DOZER_DRAW_H };
+  return { w: SKID_DRAW_W, h: SKID_DRAW_H };
 }
 
 function phaseHours() {
@@ -422,6 +448,7 @@ function stepScene(state, dt) {
     canvas.dataset.texCompacted = textureWidth('packed');
     canvas.dataset.texturesUsed = texturesReady() ? 'true' : 'false';
     canvas.dataset.skidBox = lastMachineBox ? boxAttr(lastMachineBox) : '';
+    canvas.dataset.sprite = machineKind(state);
     canvas.dataset.truckBox = lastTruckBox ? boxAttr(lastTruckBox) : '';
     canvas.dataset.overlap = boxesOverlap(lastMachineBox, lastTruckBox) ? 'true' : 'false';
   }
@@ -701,11 +728,12 @@ function clampMachineToSite(site) {
 }
 
 function machineBox() {
+  const size = machineDrawSize(machineKind(latest || {}));
   return {
-    x: machine.x - SKID_DRAW_W * 0.42,
-    y: machine.y - SKID_DRAW_H * 0.78,
-    w: SKID_DRAW_W,
-    h: SKID_DRAW_H,
+    x: machine.x - size.w * 0.42,
+    y: machine.y - size.h * 0.78,
+    w: size.w,
+    h: size.h,
   };
 }
 
@@ -861,8 +889,9 @@ function emitTravelDust(phase, rate) {
 }
 
 function emitExhaust(rate) {
+  const kind = machineKind(latest || {});
   const tier = machineTier(latest || {});
-  if (tier === 'electric' || machine.parked) return;
+  if (tier === 'electric' || kind === 'electric' || machine.parked) return;
   if (Math.random() < 0.2 * rate) {
     exhaust.push({
       x: machine.x - machine.facing * 18,
@@ -927,6 +956,7 @@ function drawScene(state) {
   drawTracks();
   if (phase === 0) drawTrailer(site, progress);
   drawTruck(site);
+  drawSecondaryMachines(state, site);
   drawMachine(state, site);
   drawBits();
   drawHaltCue(state, site);
@@ -1407,28 +1437,61 @@ function drawTruckFallback() {
   ctx.restore();
 }
 
+function spriteForKind(kind) {
+  return images.sprites[kind] || images.sprites[kind === 'miniExcavator' || kind === 'compactDozer' ? 'standardDiesel' : kind] || null;
+}
+
+function drawMachineSprite(kind, fillBucket) {
+  const size = machineDrawSize(kind);
+  ctx.fillStyle = 'rgba(40, 28, 18, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(4, 16, size.w * 0.32, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const sprite = spriteForKind(kind);
+  if (sprite) {
+    ctx.drawImage(sprite, -size.w * 0.42, -size.h * 0.78, size.w, size.h);
+    if (fillBucket && machine.bucketFill > 0.08) {
+      ctx.fillStyle = machine.state === 'spreading' || latestPhase() === 2 ? '#d8c49a' : '#3a281c';
+      ctx.fillRect(size.w * 0.22, -10 - machine.bucketFill * 5, 22, 6 + machine.bucketFill * 8);
+    }
+  } else {
+    drawMachineFallback(kind === 'miniExcavator' || kind === 'compactDozer' ? 'standardDiesel' : kind);
+  }
+}
+
+function drawSecondaryMachines(state, site) {
+  const extras = (state.equipment || []).slice(1);
+  extras.forEach((eq, index) => {
+    const kind = eq.machineId === 'miniExcavator' || eq.type === 'miniExcavator'
+      ? 'miniExcavator'
+      : eq.machineId === 'compactDozer' || eq.type === 'compactDozer'
+        ? 'compactDozer'
+        : (eq.noiseTier === 'electric' ? 'electric' : eq.noiseTier === 'loudDiesel' ? 'loudDiesel' : 'standardDiesel');
+    const size = machineDrawSize(kind);
+    const x = site.park.x - 18 - index * 28;
+    const y = site.park.y + 28 + index * 10;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1, 1);
+    ctx.fillStyle = 'rgba(40, 28, 18, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(4, 16, size.w * 0.28, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const sprite = spriteForKind(kind);
+    if (sprite) ctx.drawImage(sprite, -size.w * 0.42, -size.h * 0.78, size.w * 0.82, size.h * 0.82);
+    ctx.restore();
+  });
+}
+
 function drawMachine(state, site) {
   void site;
   lastMachineBox = machineBox();
-  const tier = machineTier(state);
+  const kind = machineKind(state);
   ctx.save();
   ctx.translate(machine.x, machine.y);
   ctx.scale(machine.facing < 0 ? -1 : 1, 1);
-  ctx.fillStyle = 'rgba(40, 28, 18, 0.34)';
-  ctx.beginPath();
-  ctx.ellipse(4, 16, 42, 11, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const sprite = images.sprites[tier];
-  if (sprite) {
-    ctx.drawImage(sprite, -SKID_DRAW_W * 0.42, -SKID_DRAW_H * 0.78, SKID_DRAW_W, SKID_DRAW_H);
-    if (machine.bucketFill > 0.08) {
-      ctx.fillStyle = machine.state === 'spreading' || latestPhase() === 2 ? '#d8c49a' : '#3a281c';
-      ctx.fillRect(32, -10 - machine.bucketFill * 5, 22, 6 + machine.bucketFill * 8);
-    }
-  } else {
-    drawMachineFallback(tier);
-  }
+  drawMachineSprite(kind, true);
   ctx.restore();
 }
 
@@ -1624,13 +1687,15 @@ function loadListedArt() {
     loudDiesel: ['sprite.skidLoud', 'sprite.skid-loud', 'machine.skidLoud', 'sprites.skidLoud'],
     standardDiesel: ['sprite.skidStandard', 'sprite.skid-standard', 'machine.skidStandard', 'sprites.skidStandard'],
     electric: ['sprite.skidElectric', 'sprite.skid-electric', 'machine.skidElectric', 'sprites.skidElectric'],
+    miniExcavator: ['sprite.miniExcavator', 'sprite.mini-excavator', 'machine.miniExcavator'],
+    compactDozer: ['sprite.compactDozer', 'sprite.compact-dozer', 'machine.compactDozer'],
     truck: ['sprite.dumpTruck', 'sprite.dump-truck', 'machine.dumpTruck', 'sprites.dumpTruck'],
   };
   Object.keys(SPRITE_FALLBACKS).forEach((id) => {
     const path = manifestPathFor(spriteKeys[id], SPRITE_FALLBACKS[id]);
     if (path) loadImage(`sprite:${id}`, path, (img) => {
       images.sprites[id] = img;
-    });
+    }, ASSET_SPRITE_FALLBACKS[id]);
   });
 
   const textureKeys = {
@@ -1649,12 +1714,15 @@ function loadListedArt() {
   });
 }
 
-function loadImage(key, path, onReady) {
+function loadImage(key, path, onReady, fallbackPath) {
   if (!path || missing.has(path) || images[key]) return;
   const img = new Image();
   img.onload = () => onReady(img);
   img.onerror = () => {
     missing.add(path);
+    if (fallbackPath && fallbackPath !== path) {
+      loadImage(key, fallbackPath, onReady);
+    }
   };
   img.src = path;
 }

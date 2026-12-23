@@ -1,57 +1,71 @@
 /**
- * Phone-first HUD, full-screen jobsite, step-by-step job setup, office drawer,
- * Site Inbox overlays, and end-of-job modals.
+ * Phone-first 4-tab Office Hub, step-by-step pre-job setup, full-screen jobsite,
+ * Site Inbox overlays, and end-of-job modals. Every control binds to the v2
+ * office engine selectors and actions. Gameplay numbers come from TUNE.
  *
  * @typedef {import('./state.js').GameState} GameState
- *
- * @typedef {Object} UiActions
- * @property {(startHour: number, endHour: number) => void} setSchedule
- * @property {(permitStatus: string) => void} choosePermit
- * @property {(awayPolicy: string) => void} setAwayPolicy
- * @property {(equipmentId: string, operatorId: string|null) => void} assignOperator
- * @property {(inboxItemId: string, choiceId: string) => void} resolveInboxItem
- * @property {(speedMultiplier: number) => void} setSpeed
- * @property {() => void} [logSiteCheck]
- * @property {() => void} [retryJob]
- * @property {(candidateId: string) => void} [hireOperator]
- * @property {(enabled: boolean) => void} [setSiteSafety]
- * @property {(tierId: string) => void} [setMachineTier]
- * @property {() => void} [startJob]
- * @property {() => void} [ensureCandidatePool]
  */
 
 import { TUNE } from './tune.js';
 import {
   AWAY_POLICY,
+  FINANCING,
   JOB_STATUS,
   PERMIT_STATUS,
+  crewLevelFromHours,
+  getActiveJob,
   getAssignedOperator,
   getCurrentPhase,
+  getJobPhases,
   getPadStage,
 } from './state.js';
+import { hasUpgrade } from './company.js';
+import {
+  selectCrew,
+  selectFinancing,
+  selectFleet,
+  selectJobBoard,
+  selectNeighborWatchHint,
+  selectOfficeSummary,
+  selectUpgrades,
+} from './office.js';
 import { mountJobsiteCanvas, syncJobsiteCanvas } from './jobsite-canvas.js';
 import { initAudio, isMuted, toggleMute, syncEngineAudio, playSfx } from './audio.js';
 
 /** @type {HTMLElement|null} */
 let rootEl = null;
-/** @type {UiActions|null} */
+/** @type {object|null} */
 let boundActions = null;
 /** @type {object|null} */
 let artManifest = null;
 let lastInboxSig = '';
 let lastLogSig = '';
-let lastPoolSig = '';
+let lastOfficeSig = '';
+let lastSetupSig = '';
 let lastStagePainted = -1;
+let officeTab = 'jobs';
+let planningJobId = null;
 let setupStep = 1;
 let officeOpen = false;
+let hubOverlay = false;
 let eventMinimized = false;
 let lastEventSig = '';
-let wasSetupOpen = true;
+let wasOfficeOpen = true;
 let audioUnlockBound = false;
 let lastAlertSig = '';
 let lastMidDrawPaid = false;
 let lastWon = false;
 let payoutPrimed = false;
+let neighborHintCache = { key: '', result: null };
+
+const draft = {
+  financing: FINANCING.CASH,
+  permit: null,
+  safetyPrep: false,
+  machineIds: ['standardDieselSkid'],
+  operatorId: null,
+  candidateId: null,
+};
 
 const PAD_STAGE_LABELS = [
   'Stage 0 Raw Lot',
@@ -67,35 +81,40 @@ const PORTRAIT_FALLBACKS = {
   beginner: `art/portraits/operator-beginner${PNG}`,
   intermediate: `art/portraits/operator-intermediate${PNG}`,
   experienced: `art/portraits/operator-experienced${PNG}`,
+  master: `art/portraits/operator-experienced${PNG}`,
 };
 
 const MACHINE_SPRITE_FALLBACKS = {
+  loudDieselSkid: `art/sprites/skid-loud${PNG}`,
+  standardDieselSkid: `art/sprites/skid-standard${PNG}`,
+  electricSkid: `art/sprites/skid-electric${PNG}`,
+  miniExcavator: `art/sprites/mini-excavator${PNG}`,
+  compactDozer: `art/sprites/compact-dozer${PNG}`,
   loudDiesel: `art/sprites/skid-loud${PNG}`,
   standardDiesel: `art/sprites/skid-standard${PNG}`,
   electric: `art/sprites/skid-electric${PNG}`,
 };
 
-const FALLBACK = {
-  permitCost: 250,
-  safetyCost: 75,
-  bribeCost: 150,
-  quietStart: 8,
-  quietEnd: 18,
-  shiftStart: 5,
-  shiftEnd: 21,
-  maxHours: 14,
-  totalHours: 44,
-  speeds: [1, 10, 60],
-  machines: {
-    loudDiesel: { id: 'loudDiesel', name: 'Loud Cheap Diesel', hourly: 8, upfront: 0, noise: 'High noise' },
-    standardDiesel: { id: 'standardDiesel', name: 'Standard Diesel', hourly: 11, upfront: 0, noise: 'Moderate noise' },
-    electric: { id: 'electric', name: 'Silent Electric', hourly: 5, upfront: 350, noise: 'Near-zero complaint odds' },
-  },
-  operators: {
-    beginner: { tier: 'beginner', label: 'Beginner', wage: 16, hireCost: 100, speed: 0.85, risk: 'High mistake and strike risk' },
-    intermediate: { tier: 'intermediate', label: 'Intermediate', wage: 20, hireCost: 200, speed: 1.0, risk: 'Balanced risk' },
-    experienced: { tier: 'experienced', label: 'Experienced', wage: 25, hireCost: 400, speed: 1.15, risk: 'Low risk' },
-  },
+const ASSET_SPRITE_FALLBACKS = {
+  miniExcavator: `assets/mini-excavator${PNG}`,
+  compactDozer: `assets/compact-dozer${PNG}`,
+};
+
+const SETUP_STEPS = [
+  { id: 1, label: '1. Financing' },
+  { id: 2, label: '2. Permit' },
+  { id: 3, label: '3. Machine' },
+  { id: 4, label: '4. Crew' },
+  { id: 5, label: '5. Mobilize' },
+];
+
+const UPGRADE_BLURBS = {
+  upg_811_protocol: 'Cuts utility strike odds with a standing 811 locate protocol.',
+  upg_safety_kit: 'Owns site safety prep. No per-job safety fee.',
+  upg_yard_trailer: 'Raises roster cap to 4 and grants a free candidate refresh.',
+  upg_service_truck: 'Lowers owned-machine wear and shortens mistake downtime.',
+  upg_permit_runner: 'Cuts permit cost 20 percent and adds a 50 percent VIP Neighbor Watch Hint.',
+  upg_commercial_bond: 'Unlocks Tier 3 jobs and a $6,000 credit line.',
 };
 
 /**
@@ -103,7 +122,7 @@ const FALLBACK = {
  *
  * @param {HTMLElement} root
  * @param {GameState} state
- * @param {UiActions} actions
+ * @param {object} actions
  * @returns {void}
  */
 export function mountUI(root, state, actions) {
@@ -128,28 +147,33 @@ export function mountUI(root, state, actions) {
 export function renderUI(state) {
   if (!rootEl || !state) return;
 
-  const setupOpen = isSetupOpen(state);
-  if (setupOpen && !wasSetupOpen) {
+  const officeOpenNow = isOfficeSurface(state);
+  if (officeOpenNow && !wasOfficeOpen) {
+    officeTab = 'jobs';
+    planningJobId = null;
     setupStep = 1;
     officeOpen = false;
+    hubOverlay = false;
     eventMinimized = false;
+    lastOfficeSig = '';
+    lastSetupSig = '';
   }
-  wasSetupOpen = setupOpen;
+  wasOfficeOpen = officeOpenNow;
 
   const play = rootEl.querySelector('[data-view="play"]');
-  const setup = rootEl.querySelector('[data-view="setup"]');
+  const office = rootEl.querySelector('[data-view="office"]');
   const shell = rootEl.querySelector('.app-shell');
-  if (play) play.hidden = setupOpen;
-  if (setup) setup.hidden = !setupOpen;
+  if (play) play.hidden = officeOpenNow;
+  if (office) office.hidden = !officeOpenNow;
   if (shell) {
-    shell.classList.toggle('office-mode', setupOpen);
-    shell.classList.toggle('play-mode', !setupOpen);
+    shell.classList.toggle('office-mode', officeOpenNow);
+    shell.classList.toggle('play-mode', !officeOpenNow);
   }
-  document.body.classList.toggle('play-lock', !setupOpen);
+  document.body.classList.toggle('play-lock', !officeOpenNow);
 
   renderHud(state);
   renderMuteButtons();
-  renderSetup(state);
+  renderOfficeHub(state);
   renderJobsite(state);
   renderOfficeDrawer(state);
   renderEventOverlay(state);
@@ -158,9 +182,18 @@ export function renderUI(state) {
   syncPayoutSfx(state);
 }
 
-function isSetupOpen(state) {
+function isOfficeSurface(state) {
+  if (hubOverlay && state.jobSetupComplete && state.jobStatus === JOB_STATUS.RUNNING) return true;
   if (state.jobStatus === JOB_STATUS.WON || state.jobStatus === JOB_STATUS.FAILED) return false;
   return state.jobSetupComplete !== true;
+}
+
+function isPlanning() {
+  return Boolean(planningJobId);
+}
+
+function officeCash(state) {
+  return Number.isFinite(state.companyCash) ? state.companyCash : state.cash;
 }
 
 function renderHud(state) {
@@ -170,8 +203,9 @@ function renderHud(state) {
   const phase = safePhase(state);
   const needed = phase ? phase.machineHours : 0;
   const banked = Number.isFinite(state.phaseHoursBanked) ? state.phaseHoursBanked : 0;
-  const totalNeeded = firstNumber(TUNE.TOTAL_MACHINE_HOURS, FALLBACK.totalHours);
-  const totalBanked = totalHoursBanked(state);
+  const job = getActiveJob(state, TUNE);
+  const totalNeeded = firstNumber(job.totalMachineHours, TUNE.totalMachineHours, 44);
+  const totalBanked = totalHoursBanked(state, job);
   if (phase) {
     setText(
       '[data-hud="phase"]',
@@ -189,17 +223,6 @@ function renderHud(state) {
     const ratio = needed > 0 ? clamp(banked / needed, 0, 1) : 1;
     phaseBar.style.width = `${Math.round(ratio * 100)}%`;
   }
-  const totalBar = rootEl.querySelector('[data-hud="total-bar"]');
-  if (totalBar) {
-    const ratio = totalNeeded > 0 ? clamp(totalBanked / totalNeeded, 0, 1) : 0;
-    totalBar.style.width = `${Math.round(ratio * 100)}%`;
-  }
-
-  const permitEl = rootEl.querySelector('[data-hud="permit"]');
-  if (permitEl) {
-    permitEl.textContent = permitLabel(state.permitStatus);
-    permitEl.dataset.status = state.permitStatus || PERMIT_STATUS.UNDECIDED;
-  }
 
   rootEl.querySelectorAll('[data-speed]').forEach((button) => {
     const value = Number(button.getAttribute('data-speed'));
@@ -215,159 +238,424 @@ function renderHud(state) {
   }
 }
 
-function renderSetup(state) {
-  if (!isSetupOpen(state)) return;
+function renderOfficeHub(state) {
+  if (!isOfficeSurface(state)) return;
   if (boundActions && boundActions.ensureCandidatePool) {
     const pool = state.candidatePool || [];
     if (pool.length === 0) boundActions.ensureCandidatePool();
   }
 
-  const board = rootEl.querySelector('[data-view="setup"]');
+  const summary = selectOfficeSummary(state);
+  const crew = selectCrew(state, TUNE);
+  const fleet = selectFleet(state, TUNE);
+  const ownedFleet = fleet.filter((machine) => machine.owned).length;
+  setText('[data-office="cash"]', formatCash(summary.companyCash));
+  setText('[data-office="tier"]', `Tier ${summary.unlockedTier || 1}`);
+  setText('[data-office="crew-count"]', String((crew.roster || []).length));
+  setText('[data-office="fleet-count"]', String(ownedFleet));
+
+  const raiseCount = (crew.pendingRaises || []).length;
+  const crewTab = rootEl.querySelector('[data-office-tab="crew"]');
+  if (crewTab) {
+    const badge = crewTab.querySelector('[data-tab-badge="crew"]');
+    if (badge) {
+      badge.hidden = raiseCount === 0;
+      badge.textContent = String(raiseCount);
+    }
+  }
+
+  rootEl.querySelectorAll('[data-office-tab]').forEach((button) => {
+    const tab = button.getAttribute('data-office-tab');
+    const active = !isPlanning() && tab === officeTab;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  const hub = rootEl.querySelector('[data-office-hub]');
+  const setup = rootEl.querySelector('[data-office-setup]');
+  const backJob = rootEl.querySelector('[data-action="back-jobsite"]');
+  if (hub) hub.hidden = isPlanning();
+  if (setup) setup.hidden = !isPlanning();
+  if (backJob) backJob.hidden = !hubOverlay;
+
+  if (isPlanning()) {
+    renderSetup(state);
+    return;
+  }
+
+  rootEl.querySelectorAll('[data-office-panel]').forEach((panel) => {
+    panel.hidden = panel.getAttribute('data-office-panel') !== officeTab;
+  });
+
+  const sig = JSON.stringify({
+    tab: officeTab,
+    cash: summary.companyCash,
+    tier: summary.unlockedTier,
+    history: (summary.jobHistory || []).length,
+    fleet: fleet.map((machine) => [machine.id, machine.owned, machine.canPurchase]),
+    roster: (crew.roster || []).map((entry) => [entry.id, entry.wage, entry.totalMachineHrs, entry.pendingRaise]),
+    raises: crew.pendingRaises,
+    upgrades: selectUpgrades(state, TUNE).map((upgrade) => [upgrade.id, upgrade.owned, upgrade.canPurchase]),
+    overlay: hubOverlay,
+  });
+  if (sig === lastOfficeSig && rootEl.querySelector('[data-office-panel]:not([hidden])')?.childElementCount) {
+    paintOfficeArt();
+    return;
+  }
+  lastOfficeSig = sig;
+
+  renderJobsTab(state);
+  renderFleetTab(state, fleet);
+  renderCrewTab(state, crew);
+  renderOfficeTab(state, summary);
+  paintOfficeArt();
+}
+
+function renderJobsTab(state) {
+  const host = rootEl.querySelector('[data-office-panel="jobs"]');
+  if (!host) return;
+  const jobs = selectJobBoard(state, TUNE);
+  host.innerHTML = '';
+  const intro = document.createElement('p');
+  intro.className = 'panel-note';
+  intro.textContent = 'Tap an unlocked North Texas contract to open pre-job planning.';
+  host.appendChild(intro);
+  jobs.forEach((job) => {
+    const card = document.createElement('article');
+    card.className = `pin-card job-card${job.unlocked ? '' : ' is-locked'}`;
+    card.dataset.jobId = job.id;
+    const draws = (job.draws || []).reduce((sum, draw) => sum + (draw.amount || 0), 0);
+    const payout = draws + (job.payoutFinal || 0);
+    card.innerHTML = `
+      <span class="pushpin" aria-hidden="true"></span>
+      <span class="tier-badge">Tier ${job.tier}</span>
+      <span class="choice-title">${escapeHtml(job.shortName || job.name)}</span>
+      <span class="choice-meta">${escapeHtml(job.area || '')}, ${job.totalMachineHours} machine-hrs, ${job.targetDays} day target</span>
+      <span class="choice-meta">Payout ${formatCash(payout)}, on-time bonus ${formatCash(job.onTimeBonus)}</span>
+      <span class="choice-meta">Permit ${formatCash(job.permitCost)}</span>
+      ${job.unlocked
+        ? `<button type="button" class="btn btn-primary" data-plan-job="${escapeHtml(job.id)}">Plan Job</button>`
+        : `<p class="lock-note">${escapeHtml(job.lockReason || 'Locked.')}</p>`}
+    `;
+    host.appendChild(card);
+  });
+}
+
+function renderFleetTab(state, fleet) {
+  const host = rootEl.querySelector('[data-office-panel="fleet"]');
+  if (!host) return;
+  const cash = officeCash(state);
+  const unlockedTier = state.unlockedTier || 1;
+  host.innerHTML = '';
+  fleet.forEach((machine) => {
+    const locked = (machine.classTier || 1) > unlockedTier;
+    const hourlyOwned = (machine.fuelPerHrOwned || 0) + (machine.wearPerHrOwned || 0);
+    const hourlyRented = (machine.fuelPerHrRented || 0) + (machine.wearPerHrRented || 0);
+    const card = document.createElement('article');
+    card.className = `pin-card fleet-card${locked ? ' is-locked' : ''}`;
+    card.dataset.machineId = machine.id;
+    let buyLabel = 'Buy Machine';
+    let buyDisabled = false;
+    let reason = '';
+    if (machine.owned) {
+      buyLabel = 'Owned';
+      buyDisabled = true;
+      reason = 'Already owned.';
+    } else if (machine.rentalOnly || !machine.purchasePrice) {
+      buyLabel = 'Rental Only';
+      buyDisabled = true;
+      reason = 'This machine is rental only.';
+    } else if (locked) {
+      buyDisabled = true;
+      reason = `Unlocks at Tier ${machine.classTier}.`;
+    } else if (cash < machine.purchasePrice) {
+      buyDisabled = true;
+      reason = `Need ${formatCash(machine.purchasePrice)}.`;
+    } else if (state.jobSetupComplete) {
+      buyDisabled = true;
+      reason = 'Finish the current job first.';
+    }
+    card.innerHTML = `
+      <span class="punch-hole" aria-hidden="true"></span>
+      <span class="slot-art fleet-art" data-machine-art="${escapeHtml(machine.id)}"></span>
+      <span class="tier-badge">Tier ${machine.classTier}</span>
+      <span class="own-badge">${machine.owned ? 'Owned' : 'Rented'}</span>
+      <span class="choice-title">${escapeHtml(machine.name)}</span>
+      <span class="choice-meta">Rental ${formatCash(machine.rentalCost)} this job</span>
+      <span class="choice-meta">Hourly ${formatCash(machine.owned ? hourlyOwned : hourlyRented)}/hr, noise x${machine.owned ? machine.noiseMulOwned : machine.noiseMulRented}</span>
+      <span class="choice-meta">Owned perks: $0 rental, ${formatCash(hourlyOwned)}/hr, noise x${machine.noiseMulOwned}, speed +${Math.round((machine.ownedSpeedBonus || 0) * 100)}%</span>
+      ${locked ? `<p class="lock-note">Locked until company Tier ${machine.classTier}.</p>` : ''}
+      ${machine.purchasePrice ? `<span class="choice-meta">Buy ${formatCash(machine.purchasePrice)}</span>` : ''}
+      <button type="button" class="btn btn-primary" data-buy-machine="${escapeHtml(machine.id)}" ${buyDisabled ? 'disabled' : ''}>${buyLabel}</button>
+      ${reason ? `<p class="lock-note">${escapeHtml(reason)}</p>` : ''}
+    `;
+    host.appendChild(card);
+  });
+}
+
+function renderCrewTab(state, crew) {
+  const host = rootEl.querySelector('[data-office-panel="crew"]');
+  if (!host) return;
+  host.innerHTML = '';
+  const raises = crew.pendingRaises || [];
+  raises.forEach((raise) => {
+    const card = document.createElement('article');
+    card.className = 'pin-card raise-card';
+    card.dataset.raiseId = raise.operatorId;
+    const quitPct = Math.round((TUNE.crewProgression.declineQuitChance || 0.5) * 100);
+    card.innerHTML = `
+      <span class="pushpin" aria-hidden="true"></span>
+      <p class="zone-label">Raise Request</p>
+      <span class="choice-title">${escapeHtml(raise.operatorName)}</span>
+      <span class="choice-meta">Asks +${formatCash(raise.raiseAsk)}/hr at Lv ${raise.level} ${escapeHtml(raise.title || '')}</span>
+      <p class="lock-note">Decline quit risk: ${quitPct} percent.</p>
+      <div class="crew-actions">
+        <button type="button" class="btn btn-primary" data-raise-approve="${escapeHtml(raise.operatorId)}">Approve</button>
+        <button type="button" class="btn btn-secondary" data-raise-decline="${escapeHtml(raise.operatorId)}">Decline</button>
+      </div>
+    `;
+    host.appendChild(card);
+  });
+
+  if ((crew.roster || []).length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-note';
+    empty.dataset.crewEmpty = 'true';
+    empty.textContent = 'No hired crew yet. Hire your first operator when planning a job.';
+    host.appendChild(empty);
+    return;
+  }
+
+  crew.roster.forEach((entry, index) => {
+    const card = document.createElement('article');
+    card.className = 'choice-card polaroid-card roster-card';
+    card.dataset.tilt = String((index % 3) - 1);
+    const portraitTier = portraitTierForLevel(entry);
+    const morale = entry.moraleBoostNextJob
+      ? `Morale +${Math.round((TUNE.crewProgression.moraleSpeedBonus || 0.1) * 100)}% next job`
+      : 'Morale steady';
+    const status = entry.pendingRaise ? 'Raise pending' : 'Ready for the next job';
+    card.innerHTML = `
+      <span class="pushpin" aria-hidden="true"></span>
+      <span class="polaroid-photo" data-portrait="${escapeHtml(portraitTier)}"></span>
+      <span class="choice-title">${escapeHtml(entry.name)}</span>
+      <span class="choice-meta">Lv ${entry.level} ${escapeHtml(entry.title || '')}</span>
+      <span class="choice-meta">${formatHours(entry.totalMachineHrs || 0)} cumulative hrs</span>
+      <span class="choice-meta">${formatCash(entry.wage)}/hr, ${escapeHtml(morale)}</span>
+      <span class="choice-meta">${escapeHtml(status)}</span>
+    `;
+    host.appendChild(card);
+  });
+}
+
+function renderOfficeTab(state, summary) {
+  const host = rootEl.querySelector('[data-office-panel="office"]');
+  if (!host) return;
+  host.innerHTML = '';
+  const upgrades = selectUpgrades(state, TUNE);
+  const cash = officeCash(state);
+  upgrades.forEach((upgrade) => {
+    const card = document.createElement('article');
+    card.className = 'pin-card upgrade-card';
+    card.dataset.upgradeId = upgrade.id;
+    let reason = '';
+    let disabled = !upgrade.canPurchase;
+    if (upgrade.owned) reason = 'Owned.';
+    else if (cash < upgrade.cost) reason = `Need ${formatCash(upgrade.cost)}.`;
+    else if (state.jobSetupComplete) reason = 'Finish the current job first.';
+    card.innerHTML = `
+      <span class="tape tape-left" aria-hidden="true"></span>
+      <span class="choice-title">${escapeHtml(upgrade.name)}</span>
+      <span class="choice-meta">${formatCash(upgrade.cost)}</span>
+      <span class="choice-meta">${escapeHtml(UPGRADE_BLURBS[upgrade.id] || '')}</span>
+      <span class="own-badge">${upgrade.owned ? 'Owned' : 'Buy'}</span>
+      <button type="button" class="btn btn-primary" data-buy-upgrade="${escapeHtml(upgrade.id)}" ${disabled ? 'disabled' : ''}>${upgrade.owned ? 'Owned' : 'Buy'}</button>
+      ${reason && !upgrade.owned ? `<p class="lock-note">${escapeHtml(reason)}</p>` : ''}
+    `;
+    host.appendChild(card);
+  });
+
+  const historyHead = document.createElement('p');
+  historyHead.className = 'zone-label';
+  historyHead.textContent = 'Completed Job History';
+  host.appendChild(historyHead);
+  const history = summary.jobHistory || [];
+  if (history.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-note';
+    empty.dataset.historyEmpty = 'true';
+    empty.textContent = 'No completed jobs yet. Finish a contract to log profit here.';
+    host.appendChild(empty);
+    return;
+  }
+  history.forEach((entry) => {
+    const row = document.createElement('article');
+    row.className = 'log-row history-row';
+    row.innerHTML = `
+      <p class="choice-title">${escapeHtml(entry.jobName || entry.jobId)}</p>
+      <p class="choice-meta">Net ${formatCash(entry.netProfit)}, payout ${formatCash(entry.grossPayout)}</p>
+      <p class="choice-meta">${entry.onTimeBonusEarned ? 'On-time badge' : 'Late finish'}, Day ${entry.daysTaken || 1} of ${entry.targetDays || 0}</p>
+    `;
+    host.appendChild(row);
+  });
+}
+
+function renderSetup(state) {
+  const job = selectJobBoard(state, TUNE).find((entry) => entry.id === planningJobId);
+  if (!job) {
+    planningJobId = null;
+    return;
+  }
+  const board = rootEl.querySelector('[data-office-setup]');
   if (board) board.dataset.step = String(setupStep);
 
   rootEl.querySelectorAll('[data-setup-panel]').forEach((panel) => {
     panel.hidden = Number(panel.getAttribute('data-setup-panel')) !== setupStep;
   });
-
   rootEl.querySelectorAll('[data-step-jump]').forEach((button) => {
     const step = Number(button.getAttribute('data-step-jump'));
-    const done = step < setupStep || stepDone(state, step);
     button.classList.toggle('is-current', step === setupStep);
-    button.classList.toggle('is-done', done && step !== setupStep);
-    button.disabled = step > setupStep && !canEnterStep(state, step);
+    button.classList.toggle('is-done', stepDone(state, job, step) && step !== setupStep);
+    button.disabled = step > setupStep && !canEnterStep(state, job, step);
     button.setAttribute('aria-current', step === setupStep ? 'step' : 'false');
   });
 
-  const backBtn = rootEl.querySelector('[data-action="setup-back"]');
-  if (backBtn) backBtn.hidden = setupStep <= 1;
+  setText('[data-setup="job-name"]', job.shortName || job.name);
+  renderFinancingStep(state, job);
+  renderPermitStep(state, job);
+  renderMachineStep(state, job);
+  renderCrewStep(state);
+  renderFinalBoard(state, job);
+  paintSetupArt();
+}
 
-  const nextBtn = rootEl.querySelector('[data-action="setup-next"]');
-  if (nextBtn) {
-    nextBtn.hidden = setupStep !== 1;
-    nextBtn.disabled = !permitChosen(state);
-  }
-
-  rootEl.querySelectorAll('[data-permit]').forEach((button) => {
-    const value = button.getAttribute('data-permit');
-    button.setAttribute('aria-pressed', state.permitStatus === value ? 'true' : 'false');
+function renderFinancingStep(state, job) {
+  const financing = selectFinancing(state, job.id, TUNE);
+  const cash = officeCash(state);
+  const creditCapital = cash + (financing.credit.available ? financing.credit.cap : 0);
+  setText('[data-setup="cash-capital"]', `Working capital ${formatCash(cash)}`);
+  setText(
+    '[data-setup="credit-meta"]',
+    financing.credit.available
+      ? `Cap ${formatCash(financing.credit.cap)}, 10% flat fee, working capital ${formatCash(creditCapital)}`
+      : `Credit unlocks after ${financing.credit.unlockAfterCompletedJobs} completed job, or when cash cannot cover upfront.`,
+  );
+  rootEl.querySelectorAll('[data-financing]').forEach((button) => {
+    const id = button.getAttribute('data-financing');
+    button.setAttribute('aria-pressed', draft.financing === id ? 'true' : 'false');
+    if (id === FINANCING.CREDIT) button.disabled = !financing.credit.available;
   });
+}
 
-  rootEl.querySelectorAll('[data-action="site-safety"]').forEach((safety) => {
-    const safetyOn = Boolean(state.safetyPrep);
-    safety.setAttribute('aria-pressed', safetyOn ? 'true' : 'false');
+function renderPermitStep(state, job) {
+  const permitCost = job.permitCost;
+  setText('[data-setup="permit-cost"]', formatCash(permitCost));
+  rootEl.querySelectorAll('[data-permit]').forEach((button) => {
+    button.setAttribute('aria-pressed', draft.permit === button.getAttribute('data-permit') ? 'true' : 'false');
+  });
+  const safety = rootEl.querySelector('[data-action="site-safety"]');
+  const kitOwned = hasUpgrade(state, 'upg_safety_kit');
+  if (safety) {
+    const on = kitOwned || draft.safetyPrep;
+    safety.setAttribute('aria-pressed', on ? 'true' : 'false');
+    safety.disabled = kitOwned;
     const label = safety.querySelector('[data-setup="safety-label"]');
     if (label) {
-      label.textContent = safetyOn
-        ? `Site Safety Setup on (${formatCash(safetyCost())})`
-        : `Site Safety Setup (${formatCash(safetyCost())})`;
-    }
-  });
-
-  const tier = machineTierId(state);
-  rootEl.querySelectorAll('[data-machine]').forEach((button) => {
-    button.setAttribute('aria-pressed', button.getAttribute('data-machine') === tier ? 'true' : 'false');
-  });
-
-  setText('[data-setup="permit-cost"]', formatCash(permitCost()));
-  rootEl.querySelectorAll('[data-setup="safety-cost"]').forEach((el) => {
-    el.textContent = formatCash(safetyCost());
-  });
-
-  const machines = machineCatalog();
-  Object.keys(machines).forEach((id) => {
-    const info = machines[id];
-    rootEl.querySelectorAll(`[data-machine-meta="${id}"]`).forEach((el) => {
-      el.textContent = machineMeta(info);
-    });
-    rootEl.querySelectorAll(`[data-machine-name="${id}"]`).forEach((el) => {
-      el.textContent = info.name;
-    });
-  });
-
-  renderCandidatePool(state, '[data-setup="pool"]');
-  renderBoardSelections(state);
-  paintSetupArt();
-
-  const startBtn = rootEl.querySelector('[data-action="start-job"]');
-  if (startBtn) {
-    const ready = canStartJob(state);
-    startBtn.disabled = !ready;
-    if (ready) {
-      startBtn.innerHTML = '<span class="stamp-kicker">MOBILIZE</span><span class="stamp-title">START JOB 01</span>';
-    } else {
-      startBtn.textContent = startBlockReason(state);
+      label.textContent = kitOwned
+        ? 'DOT Safety Kit covers site safety'
+        : on
+          ? `Site Safety Setup on (${formatCash(TUNE.inspection.safetyPrepCost)})`
+          : `Site Safety Setup (${formatCash(TUNE.inspection.safetyPrepCost)})`;
     }
   }
-
-  const upfront = setupUpfront(state);
-  const remaining = (Number.isFinite(state.cash) ? state.cash : 0) - upfront;
-  setText('[data-setup="upfront"]', `Upfront due at start: ${formatCash(upfront)}`);
-  setText('[data-setup="cash-left"]', `Cash left after lock-in: ${formatCash(remaining)}`);
-  setText('[data-setup="payout"]', formatCash(firstNumber(TUNE.payoutTotal, TUNE.PAYOUT_TOTAL, 3800)));
-  setText('[data-setup="bonus"]', formatCash(firstNumber(TUNE.onTimeBonus, TUNE.ON_TIME_BONUS, 400)));
-  setText('[data-setup="office-cash"]', formatCash(state.cash));
-}
-
-function permitChosen(state) {
-  return state.permitStatus === PERMIT_STATUS.PERMITTED || state.permitStatus === PERMIT_STATUS.UNPERMITTED;
-}
-
-function stepDone(state, step) {
-  if (step === 1) return permitChosen(state);
-  if (step === 2) return Boolean(machineTierId(state));
-  if (step === 3) {
-    const selectedId = state.pendingHireId || state.activeOperatorId;
-    return Boolean((state.candidatePool || []).some((entry) => entry.id === selectedId));
+  const hint = rootEl.querySelector('[data-setup="vip-hint"]');
+  if (hint) {
+    const owned = hasUpgrade(state, 'upg_permit_runner');
+    hint.hidden = !owned;
+    if (owned) {
+      const chance = Math.round((TUNE.officeUpgrades.upg_permit_runner.vipHintChance || 0.5) * 100);
+      hint.textContent = `VIP Neighbor Watch Hint: ${chance}% chance to flag a VIP complainant during neighbor visits.`;
+    }
   }
-  return canStartJob(state);
 }
 
-function canEnterStep(state, step) {
-  if (step <= 1) return true;
-  if (step === 2) return permitChosen(state);
-  if (step === 3) return permitChosen(state);
-  if (step === 4) return canStartJob(state);
-  return false;
-}
-
-function renderCandidatePool(state, selector) {
-  const hosts = selector === '[data-setup="pool"]'
-    ? Array.from(rootEl.querySelectorAll(selector))
-    : [rootEl.querySelector(selector)].filter(Boolean);
-  if (hosts.length === 0) return;
-  const pool = candidateList(state);
-  const hiredId = state.pendingHireId || state.activeOperatorId;
+function renderMachineStep(state, job) {
+  const host = rootEl.querySelector('[data-setup="machines"]');
+  if (!host) return;
+  const fleet = selectFleet(state, TUNE);
+  const allowed = machinesForJob(job);
   const sig = JSON.stringify({
-    pool: pool.map((c) => [c.id, c.wage, c.hireCost, c.tier]),
-    hiredId,
-    cash: state.cash,
-    view: selector,
-    hosts: hosts.length,
-    setup: isSetupOpen(state),
+    job: job.id,
+    selected: draft.machineIds,
+    fleet: fleet.map((machine) => [machine.id, machine.owned, machine.rentalCost]),
   });
-  const setupReady = selector === '[data-setup="pool"]'
-    && sig === lastPoolSig
-    && hosts.every((host) => host.childElementCount > 0);
-  if (setupReady) {
-    hosts.forEach((host) => {
-      host.querySelectorAll('[data-hire]').forEach((button) => {
-        button.setAttribute('aria-pressed', button.getAttribute('data-hire') === hiredId ? 'true' : 'false');
-      });
+  if (host.dataset.sig === sig && host.childElementCount > 0) {
+    host.querySelectorAll('[data-machine]').forEach((button) => {
+      button.setAttribute('aria-pressed', draft.machineIds.includes(button.getAttribute('data-machine')) ? 'true' : 'false');
     });
-    paintSetupArt();
     return;
   }
-  if (selector === '[data-setup="pool"]') lastPoolSig = sig;
+  host.dataset.sig = sig;
+  host.innerHTML = '';
+  fleet.filter((machine) => allowed.includes(machine.id)).forEach((machine) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'pin-card rental-tag';
+    card.dataset.machine = machine.id;
+    card.setAttribute('aria-pressed', draft.machineIds.includes(machine.id) ? 'true' : 'false');
+    const hourly = machine.fuelPerHr + machine.wearPerHr;
+    card.innerHTML = `
+      <span class="punch-hole" aria-hidden="true"></span>
+      <span class="slot-art" data-machine-art="${escapeHtml(machine.id)}"></span>
+      <span class="choice-title">${escapeHtml(machine.name)}</span>
+      <span class="choice-meta">${machine.owned ? 'Owned - $0 rental' : `Rental ${formatCash(machine.rentalCost)}`}</span>
+      <span class="choice-meta">${formatCash(hourly)}/hr</span>
+    `;
+    host.appendChild(card);
+  });
+}
 
-  hosts.forEach((host) => {
-    host.innerHTML = '';
+function renderCrewStep(state) {
+  const rosterHost = rootEl.querySelector('[data-setup="roster"]');
+  const poolHost = rootEl.querySelector('[data-setup="pool"]');
+  const crew = selectCrew(state, TUNE);
+  if (rosterHost) {
+    rosterHost.innerHTML = '';
+    if ((crew.roster || []).length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-note';
+      empty.textContent = 'No roster crew yet. Hire a new operator below.';
+      rosterHost.appendChild(empty);
+    } else {
+      crew.roster.forEach((entry, index) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'choice-card polaroid-card';
+        card.dataset.roster = entry.id;
+        card.dataset.tilt = String((index % 3) - 1);
+        card.setAttribute('aria-pressed', draft.operatorId === entry.id ? 'true' : 'false');
+        card.innerHTML = `
+          <span class="pushpin" aria-hidden="true"></span>
+          <span class="polaroid-photo" data-portrait="${escapeHtml(portraitTierForLevel(entry))}"></span>
+          <span class="choice-title">${escapeHtml(entry.name)}</span>
+          <span class="choice-meta">Lv ${entry.level} ${escapeHtml(entry.title || '')}</span>
+          <span class="choice-meta">${formatHours(entry.totalMachineHrs || 0)} hrs, ${formatCash(entry.wage)}/hr</span>
+          <span class="choice-meta">${entry.moraleBoostNextJob ? 'Morale bonus ready' : 'Roster assign $0'}</span>
+        `;
+        rosterHost.appendChild(card);
+      });
+    }
+  }
+  if (poolHost) {
+    const pool = candidateList(state);
+    poolHost.innerHTML = '';
     pool.forEach((candidate, index) => {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = selector === '[data-setup="pool"]' ? 'choice-card polaroid-card' : 'choice-card polaroid-card';
+      card.className = 'choice-card polaroid-card';
       card.dataset.hire = candidate.id;
       card.dataset.tilt = String((index % 3) - 1);
-      card.setAttribute('aria-pressed', hiredId === candidate.id ? 'true' : 'false');
+      card.setAttribute('aria-pressed', draft.candidateId === candidate.id ? 'true' : 'false');
       const tier = operatorTierInfo(candidate.tier);
       card.innerHTML = `
         <span class="pushpin" aria-hidden="true"></span>
@@ -375,13 +663,173 @@ function renderCandidatePool(state, selector) {
         <span class="choice-title">${escapeHtml(candidate.name)}</span>
         <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
         <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
-        <span class="choice-meta">${formatSpeed(candidate.speedMultiplier)} speed</span>
         <span class="scribble-note">${escapeHtml(tier.risk)}</span>
       `;
-      host.appendChild(card);
+      poolHost.appendChild(card);
     });
+  }
+}
+
+function renderFinalBoard(state, job) {
+  const draws = (job.draws || []).reduce((sum, draw) => sum + (draw.amount || 0), 0);
+  setText('[data-setup="payout"]', formatCash(draws + (job.payoutFinal || 0)));
+  setText('[data-setup="bonus"]', formatCash(job.onTimeBonus));
+  setText('[data-setup="job-brief"]', job.shortName || job.name);
+  const phases = rootEl.querySelector('[data-setup="phases"]');
+  if (phases) {
+    phases.innerHTML = '';
+    (job.phases || []).forEach((phase) => {
+      const li = document.createElement('li');
+      li.textContent = phase.name;
+      phases.appendChild(li);
+    });
+  }
+  const preview = rootEl.querySelector('[data-setup-art="pad"]');
+  if (preview) preview.setAttribute('aria-label', `${job.shortName || job.name} staked pad preview`);
+
+  const financing = selectFinancing(state, job.id, TUNE);
+  setText(
+    '[data-slot-preview="financing"]',
+    draft.financing === FINANCING.CREDIT
+      ? `Credit line, cap ${formatCash(financing.credit.cap)}, 10% fee`
+      : 'Self-funded cash',
+  );
+  setText(
+    '[data-slot-preview="permit"]',
+    draft.permit === PERMIT_STATUS.PERMITTED
+      ? `City permit ${formatCash(job.permitCost)}`
+      : draft.permit === PERMIT_STATUS.UNPERMITTED
+        ? 'Fly-by-night: skip permit $0'
+        : 'No permit pinned yet',
+  );
+  const fleet = selectFleet(state, TUNE);
+  const machineText = draft.machineIds
+    .map((id) => {
+      const machine = fleet.find((entry) => entry.id === id);
+      if (!machine) return id;
+      return `${machine.name}, ${machine.owned ? 'Owned - $0 rental' : `Rental ${formatCash(machine.rentalCost)}`}`;
+    })
+    .join('; ');
+  setText('[data-slot-preview="machine"]', machineText || 'No machine pinned');
+  const crew = selectCrew(state, TUNE);
+  const rosterOp = (crew.roster || []).find((entry) => entry.id === draft.operatorId);
+  const hired = candidateList(state).find((entry) => entry.id === draft.candidateId);
+  if (rosterOp) {
+    setText('[data-slot-preview="crew"]', `${rosterOp.name}, Lv ${rosterOp.level}, ${formatCash(rosterOp.wage)}/hr`);
+  } else if (hired) {
+    setText('[data-slot-preview="crew"]', `${hired.name}, ${operatorTierInfo(hired.tier).label}, hire ${formatCash(hired.hireCost)}`);
+  } else {
+    setText('[data-slot-preview="crew"]', 'No operator pinned');
+  }
+
+  const upfront = setupUpfront(state, job);
+  const remaining = officeCash(state) - upfront;
+  setText('[data-setup="upfront"]', `Upfront due at start: ${formatCash(upfront)}`);
+  setText('[data-setup="cash-left"]', `Cash left after lock-in: ${formatCash(remaining)}`);
+
+  const startBtn = rootEl.querySelector('[data-action="start-job"]');
+  if (startBtn) {
+    const ready = canStartJob(state, job);
+    startBtn.disabled = !ready;
+    if (ready) {
+      startBtn.innerHTML = '<span class="stamp-kicker">MOBILIZE</span><span class="stamp-title">START JOB</span>';
+    } else {
+      startBtn.textContent = startBlockReason(state, job);
+    }
+  }
+}
+
+function stepDone(state, job, step) {
+  if (step === 1) return draft.financing === FINANCING.CASH || draft.financing === FINANCING.CREDIT;
+  if (step === 2) return draft.permit === PERMIT_STATUS.PERMITTED || draft.permit === PERMIT_STATUS.UNPERMITTED;
+  if (step === 3) return machinesSatisfyDraft(job);
+  if (step === 4) return Boolean(draft.operatorId || draft.candidateId);
+  return canStartJob(state, job);
+}
+
+function canEnterStep(state, job, step) {
+  if (step <= 1) return true;
+  if (step === 2) return stepDone(state, job, 1);
+  if (step === 3) return stepDone(state, job, 2);
+  if (step === 4) return stepDone(state, job, 3);
+  if (step === 5) return stepDone(state, job, 4);
+  return false;
+}
+
+function canStartJob(state, job) {
+  return stepDone(state, job, 1) && stepDone(state, job, 2) && stepDone(state, job, 3) && stepDone(state, job, 4);
+}
+
+function startBlockReason(state, job) {
+  if (!stepDone(state, job, 2)) return 'Choose a permit option';
+  if (!stepDone(state, job, 3)) return 'Choose a machine';
+  if (!stepDone(state, job, 4)) return 'Hire an operator';
+  return 'Finish planning';
+}
+
+function machinesForJob(job) {
+  const required = job.requiredMachineTypes || [];
+  const optional = job.optionalMachineTypes || [];
+  const types = new Set([...required, ...optional, 'skidSteer']);
+  if (job.tier >= 2) types.add('miniExcavator');
+  if (job.tier >= 3) types.add('compactDozer');
+  return (TUNE.machineOrder || []).filter((id) => types.has(TUNE.machines[id].machineType));
+}
+
+function defaultMachineIds(job) {
+  const required = job.requiredMachineTypes || ['skidSteer'];
+  if (required.includes('miniExcavator') && required.includes('compactDozer')) {
+    return ['miniExcavator', 'compactDozer'];
+  }
+  if (required.includes('miniExcavator')) return ['miniExcavator'];
+  return ['standardDieselSkid'];
+}
+
+function machinesSatisfyDraft(job) {
+  const types = draft.machineIds.map((id) => (TUNE.machines[id] ? TUNE.machines[id].machineType : null));
+  const required = job.requiredMachineTypes || [];
+  if (job.id === 'job_02_shop_pad' || job.id === 'job_01_house_pad') {
+    return types.some((type) => type === 'skidSteer' || type === 'miniExcavator');
+  }
+  if (job.tier < 3) {
+    return required.every((type) => types.includes(type) || (type === 'skidSteer' && types.includes('miniExcavator')));
+  }
+  const hasMini = types.includes('miniExcavator');
+  const hasDozer = types.includes('compactDozer');
+  const hasSkid = types.includes('skidSteer');
+  if (job.id === 'job_05_retail_pad') return (hasMini && hasDozer) || hasSkid;
+  return hasMini && hasDozer;
+}
+
+function toggleMachine(job, machineId) {
+  const spec = TUNE.machines[machineId];
+  if (!spec) return;
+  const multi = (job.requiredMachineTypes || []).length > 1 || job.tier >= 3;
+  if (!multi) {
+    draft.machineIds = [machineId];
+    return;
+  }
+  const selected = new Set(draft.machineIds);
+  if (selected.has(machineId)) selected.delete(machineId);
+  else selected.add(machineId);
+  draft.machineIds = Array.from(selected);
+  if (draft.machineIds.length === 0) draft.machineIds = [machineId];
+}
+
+function setupUpfront(state, job) {
+  let total = 0;
+  if (draft.permit === PERMIT_STATUS.PERMITTED) total += job.permitCost;
+  if (!hasUpgrade(state, 'upg_safety_kit') && draft.safetyPrep) total += TUNE.inspection.safetyPrepCost;
+  const fleet = selectFleet(state, TUNE);
+  draft.machineIds.forEach((id) => {
+    const machine = fleet.find((entry) => entry.id === id);
+    if (machine && !machine.owned) total += machine.rentalCost || 0;
   });
-  paintSetupArt();
+  if (draft.candidateId) {
+    const hired = candidateList(state).find((entry) => entry.id === draft.candidateId);
+    if (hired) total += firstNumber(hired.hireCost, hired.hireFee, 0);
+  }
+  return total;
 }
 
 function renderJobsite(state) {
@@ -393,23 +841,27 @@ function renderJobsite(state) {
 function renderOfficeDrawer(state) {
   const drawer = rootEl.querySelector('[data-office-drawer]');
   if (!drawer) return;
-  const setupOpen = isSetupOpen(state);
-  drawer.hidden = setupOpen || !officeOpen;
+  const officeSurface = isOfficeSurface(state);
+  drawer.hidden = officeSurface || !officeOpen;
 
+  const job = getActiveJob(state, TUNE);
+  setText('[data-crew="job"]', job.shortName || job.name);
   const machine = (state.equipment && state.equipment[0]) || null;
   const assigned = machine ? safeAssigned(state, machine.id) : null;
   const idle = !assigned;
   paintCrewArt();
-  setText('[data-crew="machine"]', (machine && machine.name) || TUNE.STARTING_MACHINE_NAME || 'Skid Steer');
-  const tier = machineCatalog()[machineTierId(state)];
-  setText('[data-crew="machine-tier"]', tier ? `${tier.name}, ${formatCash(tier.hourly)}/hr` : 'Standard Diesel');
+  setText('[data-crew="machine"]', (machine && machine.name) || TUNE.startingMachineName || 'Skid Steer');
+  const fleetMachine = machine && machine.machineId ? TUNE.machines[machine.machineId] : null;
+  const hourly = fleetMachine
+    ? (machine.owned ? fleetMachine.fuelPerHrOwned + fleetMachine.wearPerHrOwned : fleetMachine.fuelPerHrRented + fleetMachine.wearPerHrRented)
+    : 11;
+  setText('[data-crew="machine-tier"]', fleetMachine ? `${fleetMachine.name}, ${formatCash(hourly)}/hr` : 'Standard Diesel');
 
   if (assigned) {
     setText('[data-crew="operator"]', assigned.name || 'Operator');
-    const skill = skillLabel(assigned, machine);
-    const wage = Number.isFinite(assigned.wage) ? assigned.wage : firstNumber(TUNE.OPERATOR_WAGE, 20);
+    const wage = Number.isFinite(assigned.wage) ? assigned.wage : firstNumber(TUNE.operatorTiers.intermediate.wagePerHr, 20);
     setText('[data-crew="wage"]', `${formatCash(wage)}/hr`);
-    setText('[data-crew="skill"]', skill);
+    setText('[data-crew="skill"]', skillLabel(assigned, machine));
     setText('[data-crew="tier"]', operatorTierInfo(assigned.tier).label);
     setText('[data-crew="status"]', 'Operator assigned. Machine can bank hours.');
   } else {
@@ -429,32 +881,52 @@ function renderOfficeDrawer(state) {
   if (hireHost) {
     const needsHire = operatorsAvailable(state).length === 0 && state.jobSetupComplete;
     hireHost.hidden = !needsHire;
-    if (needsHire) renderCandidatePool(state, '[data-crew="pool"]');
+    if (needsHire) renderReplacementPool(state);
   }
 
   renderSchedule(state);
   renderInboxLog(state);
 }
 
+function renderReplacementPool(state) {
+  const host = rootEl.querySelector('[data-crew="pool"]');
+  if (!host) return;
+  const pool = candidateList(state);
+  host.innerHTML = '';
+  pool.forEach((candidate, index) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'choice-card polaroid-card';
+    card.dataset.hire = candidate.id;
+    card.dataset.tilt = String((index % 3) - 1);
+    const tier = operatorTierInfo(candidate.tier);
+    card.innerHTML = `
+      <span class="polaroid-photo" data-portrait="${escapeHtml(candidate.tier || 'intermediate')}"></span>
+      <span class="choice-title">${escapeHtml(candidate.name)}</span>
+      <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
+      <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
+    `;
+    host.appendChild(card);
+  });
+  paintSetupArt();
+}
+
 function renderSchedule(state) {
   const startSel = rootEl.querySelector('[data-schedule="start"]');
   const endSel = rootEl.querySelector('[data-schedule="end"]');
-  const startHour = state.schedule ? state.schedule.startHour : firstNumber(TUNE.BASELINE_SCHEDULE_START, 8);
-  const endHour = state.schedule ? state.schedule.endHour : firstNumber(TUNE.BASELINE_SCHEDULE_END, 17);
+  const startHour = state.schedule ? state.schedule.startHour : firstNumber(TUNE.baselineScheduleStart, 8);
+  const endHour = state.schedule ? state.schedule.endHour : firstNumber(TUNE.baselineScheduleEnd, 17);
   if (startSel && document.activeElement !== startSel) startSel.value = String(startHour);
   if (endSel && document.activeElement !== endSel) endSel.value = String(endHour);
 
   const hours = Math.max(0, endHour - startHour);
   setText('[data-schedule="hours"]', `${hours} scheduled ${hours === 1 ? 'hr' : 'hrs'}`);
-
-  const quietStart = quietHoursStart();
-  const quietEnd = quietHoursEnd();
   setText(
     '[data-schedule="quiet-hint"]',
-    `City quiet hours: permitted daytime ${formatHourLabel(quietStart)} to ${formatHourLabel(quietEnd)}.`,
+    `City quiet hours: permitted daytime ${formatHourLabel(quietHoursStart())} to ${formatHourLabel(quietHoursEnd())}.`,
   );
 
-  const offQuiet = offQuietHours(startHour, endHour, quietStart, quietEnd);
+  const offQuiet = offQuietHours(startHour, endHour, quietHoursStart(), quietHoursEnd());
   const warn = rootEl.querySelector('[data-schedule="warning"]');
   if (warn) {
     warn.hidden = offQuiet === 0;
@@ -465,9 +937,8 @@ function renderSchedule(state) {
         : '';
   }
 
-  const burn = dailyBurn(state, hours);
-  setText('[data-schedule="burn"]', `Live daily burn: ${formatCash(burn)}`);
-  setText('[data-schedule="risk"]', complaintCue(state, startHour, endHour, offQuiet));
+  setText('[data-schedule="burn"]', `Live daily burn: ${formatCash(dailyBurn(state, hours))}`);
+  setText('[data-schedule="risk"]', complaintCue(state, offQuiet));
 
   const strip = rootEl.querySelector('[data-schedule="strip"]');
   if (strip) {
@@ -486,11 +957,10 @@ function renderSchedule(state) {
     strip.querySelectorAll('.hour-cell').forEach((cell) => {
       const hour = Number(cell.dataset.hour);
       const scheduled = hour >= startHour && hour < endHour;
-      const quiet = hour >= quietStart && hour < quietEnd;
+      const quiet = hour >= quietHoursStart() && hour < quietHoursEnd();
       cell.classList.toggle('is-scheduled', scheduled);
       cell.classList.toggle('is-quiet', quiet);
       cell.classList.toggle('is-loud', scheduled && !quiet);
-      cell.title = quiet ? 'Inside quiet hours' : 'Outside quiet hours';
     });
   }
 }
@@ -508,7 +978,7 @@ function renderEventOverlay(state) {
   const badge = rootEl.querySelector('[data-event-badge]');
   if (!overlay) return;
 
-  const setupOpen = isSetupOpen(state);
+  const officeSurface = isOfficeSurface(state);
   const won = state.jobStatus === JOB_STATUS.WON;
   const failed = state.jobStatus === JOB_STATUS.FAILED;
   const pending = pendingEvents(state);
@@ -517,15 +987,16 @@ function renderEventOverlay(state) {
     items: pending.items.map((item) => [item.id, item.type, item.title]),
     hire: pending.needsHire,
     min: eventMinimized,
+    neighbor: state.pendingNeighbor,
   });
 
   if (badge) {
-    badge.hidden = setupOpen || won || failed || count === 0 || !eventMinimized;
+    badge.hidden = officeSurface || won || failed || count === 0 || !eventMinimized;
     badge.textContent = count > 0 ? `Site decision (${count})` : 'Site decision';
     badge.classList.toggle('is-pulsing', count > 0);
   }
 
-  if (setupOpen || won || failed || count === 0) {
+  if (officeSurface || won || failed || count === 0) {
     overlay.hidden = true;
     if (count === 0) eventMinimized = false;
     return;
@@ -543,19 +1014,17 @@ function renderEventOverlay(state) {
   const host = overlay.querySelector('[data-event-body]');
   if (!host) return;
   host.innerHTML = '';
-
-  pending.items.forEach((item) => host.appendChild(buildInboxCard(item)));
-
+  pending.items.forEach((item) => host.appendChild(buildInboxCard(state, item)));
   if (pending.needsHire) {
     const card = document.createElement('article');
     card.className = 'inbox-card';
     card.innerHTML = `
       <h3>Hire Replacement</h3>
-      <p>The skid steer is idle until a replacement operator is hired.</p>
+      <p>The machine is idle until a replacement operator is hired.</p>
       <div class="choice-grid polaroid-row" data-crew="pool"></div>
     `;
     host.appendChild(card);
-    renderCandidatePool(state, '[data-crew="pool"]');
+    renderReplacementPool(state);
   }
 }
 
@@ -584,7 +1053,15 @@ function renderInboxLog(state) {
   }
 }
 
-function buildInboxCard(item) {
+function neighborHint(state) {
+  const key = JSON.stringify(state.pendingNeighbor || null);
+  if (neighborHintCache.key === key && neighborHintCache.result) return neighborHintCache.result;
+  const result = selectNeighborWatchHint(state, Math.random, TUNE);
+  neighborHintCache = { key, result };
+  return result;
+}
+
+function buildInboxCard(state, item) {
   const card = document.createElement('article');
   card.className = 'inbox-card';
   card.dataset.inboxId = item.id;
@@ -595,9 +1072,17 @@ function buildInboxCard(item) {
         `<button type="button" class="btn" data-inbox-choice="${escapeHtml(choice.id)}" data-inbox-id="${escapeHtml(item.id)}">${escapeHtml(choice.label)}</button>`,
     )
     .join('');
+  let hintHtml = '';
+  if (item.type === 'neighbor') {
+    const hint = neighborHint(state);
+    if (hint.shown && hint.text) {
+      hintHtml = `<p class="vip-hint" data-vip-hint="true">${escapeHtml(hint.text)}</p>`;
+    }
+  }
   card.innerHTML = `
     <h3>${escapeHtml(item.title || inboxTitle(item.type))}</h3>
     <p>${escapeHtml(item.body || inboxBody(item.type))}</p>
+    ${hintHtml}
     <div class="inbox-actions">${buttons}</div>
   `;
   return card;
@@ -636,10 +1121,32 @@ function renderModals(state) {
 
   if (won) {
     const summary = winSummary(state);
+    setText('[data-win="job"]', summary.jobName);
     setText('[data-win="payout"]', formatCash(summary.payout));
     setText('[data-win="bonus"]', formatCash(summary.bonus));
+    setText('[data-win="credit"]', summary.creditText);
     setText('[data-win="costs"]', formatCash(summary.costs));
     setText('[data-win="profit"]', formatCash(summary.profit));
+    setText('[data-win="xp"]', summary.xpText);
+    const levelBadge = rootEl.querySelector('[data-win="level"]');
+    if (levelBadge) {
+      levelBadge.hidden = !summary.leveledUp;
+      levelBadge.textContent = summary.leveledUp ? `Level up: Lv ${summary.level} ${summary.levelTitle}` : '';
+    }
+    const tierBanner = rootEl.querySelector('[data-win="tier"]');
+    if (tierBanner) {
+      tierBanner.hidden = !summary.tierUnlock;
+      tierBanner.textContent = summary.tierUnlock || '';
+    }
+    const ledgerHost = rootEl.querySelector('[data-win="ledger"]');
+    if (ledgerHost) {
+      ledgerHost.innerHTML = '';
+      summary.ledgerRows.forEach((row) => {
+        const li = document.createElement('li');
+        li.textContent = `${row.label}: ${formatCash(row.amount)}`;
+        ledgerHost.appendChild(li);
+      });
+    }
   }
 
   if (failed) {
@@ -662,7 +1169,7 @@ function buildShell() {
   const app = document.createElement('div');
   app.className = 'app-shell office-mode';
   app.innerHTML = `
-    <section class="office-board" data-view="setup" data-step="1" aria-label="The Office">
+    <section class="office-board" data-view="office" aria-label="The Office">
       <div class="board-frame">
         <span class="frame-screw screw-tl" aria-hidden="true"></span>
         <span class="frame-screw screw-tr" aria-hidden="true"></span>
@@ -673,126 +1180,131 @@ function buildShell() {
             <div class="board-head-row">
               <div>
                 <p class="marker-kicker">North Texas Dirtwork Co.</p>
-                <h2>The Office: Job 01 Planning Board</h2>
+                <h2>The Office</h2>
               </div>
               <button type="button" class="btn btn-mute" data-action="toggle-mute" aria-pressed="false" aria-label="Mute sound">
                 ${iconSpeaker(false)}
               </button>
             </div>
-            <p class="board-cash">Cash on hand <strong data-setup="office-cash">$2,500</strong></p>
+            <div class="company-header" data-company-header>
+              <span>Cash <strong data-office="cash">$2,500</strong></span>
+              <span class="tier-badge" data-office="tier">Tier 1</span>
+              <span>Crew <strong data-office="crew-count">0</strong></span>
+              <span>Fleet <strong data-office="fleet-count">0</strong></span>
+            </div>
+            <button type="button" class="btn btn-secondary" data-action="back-jobsite" hidden>Back to Jobsite</button>
           </header>
 
-          <nav class="step-indicator" aria-label="Job setup steps">
-            <button type="button" class="step-chip is-current" data-step-jump="1">1. Permit</button>
-            <span class="step-arrow" aria-hidden="true">-&gt;</span>
-            <button type="button" class="step-chip" data-step-jump="2">2. Machine</button>
-            <span class="step-arrow" aria-hidden="true">-&gt;</span>
-            <button type="button" class="step-chip" data-step-jump="3">3. Crew</button>
-            <span class="step-arrow" aria-hidden="true">-&gt;</span>
-            <button type="button" class="step-chip" data-step-jump="4">4. Start</button>
-          </nav>
-
-          <div class="setup-toolbar">
-            <button type="button" class="btn btn-secondary" data-action="setup-back" hidden>Back</button>
+          <div data-office-hub>
+            <nav class="office-tabs" aria-label="Office tabs">
+              <button type="button" class="tab-chip is-active" data-office-tab="jobs" aria-selected="true">Jobs</button>
+              <button type="button" class="tab-chip" data-office-tab="fleet" aria-selected="false">Fleet</button>
+              <button type="button" class="tab-chip" data-office-tab="crew" aria-selected="false">Crew <span class="tab-badge" data-tab-badge="crew" hidden>0</span></button>
+              <button type="button" class="tab-chip" data-office-tab="office" aria-selected="false">Office</button>
+            </nav>
+            <section class="office-panel" data-office-panel="jobs"></section>
+            <section class="office-panel" data-office-panel="fleet" hidden></section>
+            <section class="office-panel" data-office-panel="crew" hidden></section>
+            <section class="office-panel" data-office-panel="office" hidden></section>
           </div>
 
-          <section class="setup-panel" data-setup-panel="1">
-            <p class="zone-label">Step 1: Permit and Site Safety</p>
-            <p class="panel-note">Pin one permit slip, then tape cones if you want site safety. Cash stays put until Mobilize.</p>
-            <div class="card-row permit-row">
-              <button type="button" class="pin-card permit-slip" data-permit="permitted" aria-pressed="false">
-                <span class="pushpin" aria-hidden="true"></span>
-                <span class="stamp-permit">PERMITTED</span>
-                <span class="choice-title">Pull City Permit</span>
-                <span class="choice-meta"><span data-setup="permit-cost">$250</span>, lower inspector risk</span>
-              </button>
-              <button type="button" class="pin-card sticky-note" data-permit="unpermitted" aria-pressed="false">
-                <span class="tape tape-top" aria-hidden="true"></span>
-                <span class="choice-title">Skip Permit $0</span>
-                <span class="choice-meta">FLY-BY-NIGHT sticky note</span>
-              </button>
-            </div>
-            <button type="button" class="pin-card safety-slip" data-action="site-safety" aria-pressed="false">
-              <span class="tape tape-left" aria-hidden="true"></span>
-              <span class="choice-title">Site Safety Setup</span>
-              <span class="choice-meta"><span data-setup="safety-label">Site Safety Setup ($75)</span></span>
-              <span class="scribble-note">taped cones and signage, optional</span>
-            </button>
-            <button type="button" class="btn btn-block btn-primary" data-action="setup-next" disabled>Next: Machine</button>
-          </section>
+          <div data-office-setup hidden data-step="1">
+            <button type="button" class="btn btn-secondary back-jobs" data-action="back-to-jobs">Back to Jobs</button>
+            <p class="zone-label" data-setup="job-name">Blue Ridge House Pad</p>
+            <nav class="step-indicator" aria-label="Job setup steps">
+              ${SETUP_STEPS.map((step) => `<button type="button" class="step-chip${step.id === 1 ? ' is-current' : ''}" data-step-jump="${step.id}">${step.label}</button>`).join('')}
+            </nav>
 
-          <section class="setup-panel" data-setup-panel="2" hidden>
-            <p class="zone-label">Step 2: Machine Rental</p>
-            <p class="panel-note">Tap one rental tag. Specs, hourly cost, and noise rating are on the card.</p>
-            <div class="card-row machine-row">
-              <button type="button" class="pin-card rental-tag" data-machine="loudDiesel" aria-pressed="false">
-                <span class="punch-hole" aria-hidden="true"></span>
-                <span class="slot-art" data-machine-art="loudDiesel"></span>
-                <span class="choice-title" data-machine-name="loudDiesel">Loud Cheap Diesel</span>
-                <span class="choice-meta" data-machine-meta="loudDiesel">$8/hr, high noise</span>
-              </button>
-              <button type="button" class="pin-card rental-tag" data-machine="standardDiesel" aria-pressed="false">
-                <span class="punch-hole" aria-hidden="true"></span>
-                <span class="slot-art" data-machine-art="standardDiesel"></span>
-                <span class="choice-title" data-machine-name="standardDiesel">Standard Diesel</span>
-                <span class="choice-meta" data-machine-meta="standardDiesel">$11/hr, default</span>
-              </button>
-              <button type="button" class="pin-card rental-tag" data-machine="electric" aria-pressed="false">
-                <span class="punch-hole" aria-hidden="true"></span>
-                <span class="slot-art" data-machine-art="electric"></span>
-                <span class="choice-title" data-machine-name="electric">Silent Electric</span>
-                <span class="choice-meta" data-machine-meta="electric">$5/hr + $350 upfront</span>
-              </button>
-            </div>
-          </section>
+            <section class="setup-panel" data-setup-panel="1">
+              <p class="zone-label">Step 1: Financing</p>
+              <p class="panel-note">Pin cash or the short-term job credit line before you mobilize.</p>
+              <div class="card-row">
+                <button type="button" class="pin-card permit-slip" data-financing="cash" aria-pressed="true">
+                  <span class="pushpin" aria-hidden="true"></span>
+                  <span class="choice-title">Self-Funded Cash</span>
+                  <span class="choice-meta" data-setup="cash-capital">Working capital $2,500</span>
+                </button>
+                <button type="button" class="pin-card sticky-note" data-financing="credit" aria-pressed="false">
+                  <span class="tape tape-top" aria-hidden="true"></span>
+                  <span class="choice-title">Short-Term Job Credit Line</span>
+                  <span class="choice-meta" data-setup="credit-meta">Cap and 10% fee</span>
+                </button>
+              </div>
+            </section>
 
-          <section class="setup-panel" data-setup-panel="3" hidden>
-            <p class="zone-label">Step 3: Operator Crew</p>
-            <p class="panel-note">Tap one dossier. Hire fee is charged only when you Mobilize.</p>
-            <div class="choice-grid polaroid-row" data-setup="pool"></div>
-          </section>
+            <section class="setup-panel" data-setup-panel="2" hidden>
+              <p class="zone-label">Step 2: Permit</p>
+              <p class="vip-hint" data-setup="vip-hint" hidden></p>
+              <div class="card-row permit-row">
+                <button type="button" class="pin-card permit-slip" data-permit="permitted" aria-pressed="false">
+                  <span class="pushpin" aria-hidden="true"></span>
+                  <span class="stamp-permit">PERMITTED</span>
+                  <span class="choice-title">Pull City Permit</span>
+                  <span class="choice-meta"><span data-setup="permit-cost">$250</span>, lower inspector risk</span>
+                </button>
+                <button type="button" class="pin-card sticky-note" data-permit="unpermitted" aria-pressed="false">
+                  <span class="tape tape-top" aria-hidden="true"></span>
+                  <span class="choice-title">Skip Permit $0</span>
+                  <span class="choice-meta">FLY-BY-NIGHT sticky note</span>
+                </button>
+              </div>
+              <button type="button" class="pin-card safety-slip" data-action="site-safety" aria-pressed="false">
+                <span class="tape tape-left" aria-hidden="true"></span>
+                <span class="choice-title">Site Safety Setup</span>
+                <span class="choice-meta"><span data-setup="safety-label">Site Safety Setup ($75)</span></span>
+              </button>
+            </section>
 
-          <section class="setup-panel" data-setup-panel="4" hidden>
-            <p class="zone-label">Step 4: Final Board and Mobilize</p>
-            <article class="pin-card blueprint-slip board-brief">
-              <span class="tape tape-left" aria-hidden="true"></span>
-              <span class="pushpin" aria-hidden="true"></span>
-              <p class="zone-label">Job Brief</p>
-              <div class="brief-photo" data-setup-art="pad"></div>
-              <h3>Oak Creek House Pad</h3>
-              <p class="type-line">Target payout <span data-setup="payout">$3,800</span></p>
-              <p class="type-line">On-time bonus <span data-setup="bonus">$400</span></p>
-              <ol class="phase-notes">
-                <li>Mobilize Equipment</li>
-                <li>Excavate / Dig Pad</li>
-                <li>Haul in Base Material</li>
-                <li>Compact / Pack Material</li>
-              </ol>
-            </article>
-            <div class="summary-picks">
-              <button type="button" class="pin-card summary-pick" data-step-jump="1">
+            <section class="setup-panel" data-setup-panel="3" hidden>
+              <p class="zone-label">Step 3: Machine</p>
+              <p class="panel-note">Owned machines cost $0 rental. Tap every machine this job needs.</p>
+              <div class="card-row machine-row" data-setup="machines"></div>
+            </section>
+
+            <section class="setup-panel" data-setup-panel="4" hidden>
+              <p class="zone-label">Step 4: Crew</p>
+              <p class="panel-note">Pick a roster operator or hire a new candidate. Hire fees charge at Mobilize.</p>
+              <p class="zone-label">Roster</p>
+              <div class="choice-grid polaroid-row" data-setup="roster"></div>
+              <p class="zone-label">New Operator</p>
+              <div class="choice-grid polaroid-row" data-setup="pool"></div>
+            </section>
+
+            <section class="setup-panel" data-setup-panel="5" hidden>
+              <p class="zone-label">Step 5: Final Board and Mobilize</p>
+              <article class="pin-card blueprint-slip board-brief">
+                <span class="tape tape-left" aria-hidden="true"></span>
                 <span class="pushpin" aria-hidden="true"></span>
-                <span class="zone-label">Permit</span>
-                <span data-slot-preview="permit">No permit pinned yet</span>
-              </button>
-              <button type="button" class="pin-card summary-pick" data-step-jump="2">
-                <span class="pushpin pin-black" aria-hidden="true"></span>
-                <span class="zone-label">Machine</span>
-                <span data-slot-preview="machine">Standard Diesel</span>
-              </button>
-              <button type="button" class="pin-card summary-pick" data-step-jump="3">
-                <span class="pushpin" aria-hidden="true"></span>
-                <span class="zone-label">Crew</span>
-                <span data-slot-preview="crew">No operator pinned</span>
-              </button>
-            </div>
-            <p class="type-line" data-setup="upfront">Upfront due at start: $0</p>
-            <p class="type-line" data-setup="cash-left">Cash left after lock-in: $2,500</p>
-            <article class="manila-folder" data-office="upgrades">
-              <span class="folder-tab">Upgrades (Coming Soon)</span>
-            </article>
-            <button type="button" class="mobilize-stamp" data-action="start-job">Choose a permit option</button>
-          </section>
+                <p class="zone-label">Job Brief</p>
+                <div class="brief-photo" data-setup-art="pad"></div>
+                <h3 data-setup="job-brief">Blue Ridge House Pad</h3>
+                <p class="type-line">Target payout <span data-setup="payout">$3,800</span></p>
+                <p class="type-line">On-time bonus <span data-setup="bonus">$400</span></p>
+                <ol class="phase-notes" data-setup="phases"></ol>
+              </article>
+              <div class="summary-picks">
+                <button type="button" class="pin-card summary-pick" data-step-jump="1">
+                  <span class="zone-label">Financing</span>
+                  <span data-slot-preview="financing">Self-funded cash</span>
+                </button>
+                <button type="button" class="pin-card summary-pick" data-step-jump="2">
+                  <span class="zone-label">Permit</span>
+                  <span data-slot-preview="permit">No permit pinned yet</span>
+                </button>
+                <button type="button" class="pin-card summary-pick" data-step-jump="3">
+                  <span class="zone-label">Machine</span>
+                  <span data-slot-preview="machine">No machine pinned</span>
+                </button>
+                <button type="button" class="pin-card summary-pick" data-step-jump="4">
+                  <span class="zone-label">Crew</span>
+                  <span data-slot-preview="crew">No operator pinned</span>
+                </button>
+              </div>
+              <p class="type-line" data-setup="upfront">Upfront due at start: $0</p>
+              <p class="type-line" data-setup="cash-left">Cash left after lock-in: $2,500</p>
+              <button type="button" class="mobilize-stamp" data-action="start-job">Choose a permit option</button>
+            </section>
+          </div>
 
           <div class="marker-tray" aria-hidden="true">
             <span class="marker marker-black"></span>
@@ -816,10 +1328,12 @@ function buildShell() {
             <strong data-hud="clock">Day 1</strong>
           </div>
           <div class="speed-buttons" data-speed-host></div>
-          <button type="button" class="btn btn-mute" data-action="toggle-mute" aria-pressed="false" aria-label="Mute sound">
-            ${iconSpeaker(false)}
-          </button>
-          <button type="button" class="btn btn-office" data-action="toggle-office">Office</button>
+          <div class="hud-tools">
+            <button type="button" class="btn btn-mute" data-action="toggle-mute" aria-pressed="false" aria-label="Mute sound">
+              ${iconSpeaker(false)}
+            </button>
+            <button type="button" class="btn btn-office" data-action="toggle-office">Office</button>
+          </div>
         </div>
         <div class="play-phase">
           <p data-hud="phase">Phase</p>
@@ -837,6 +1351,8 @@ function buildShell() {
             <h2>The Office</h2>
             <button type="button" class="btn btn-secondary" data-action="toggle-office">Close</button>
           </div>
+          <p class="panel-note" data-crew="job">Current job</p>
+          <button type="button" class="btn btn-secondary" data-action="open-hub">Company Hub</button>
           <button type="button" class="btn btn-away" data-action="away-policy" aria-pressed="false">Play It Safe</button>
           <section class="panel crew-card" data-crew="card" data-idle="false" aria-label="Equipment and operator">
             <h2>Equipment and operator</h2>
@@ -905,13 +1421,19 @@ function buildShell() {
     <div class="modal" data-modal="win" hidden>
       <div class="modal-card" role="dialog" aria-labelledby="win-title" aria-modal="true">
         <h2 id="win-title">Job complete</h2>
+        <p class="choice-title" data-win="job">Job</p>
+        <p class="tier-unlock" data-win="tier" hidden></p>
         <dl class="summary-list">
-          <div><dt>Payout</dt><dd data-win="payout">$0</dd></div>
+          <div><dt>Contract payout</dt><dd data-win="payout">$0</dd></div>
           <div><dt>On-time bonus</dt><dd data-win="bonus">$0</dd></div>
+          <div><dt>Credit-line repayment</dt><dd data-win="credit">None</dd></div>
           <div><dt>Total costs</dt><dd data-win="costs">$0</dd></div>
           <div><dt>Net profit</dt><dd data-win="profit">$0</dd></div>
+          <div><dt>Crew XP gained</dt><dd data-win="xp">0 hrs</dd></div>
         </dl>
-        <button type="button" class="btn btn-block btn-primary" data-action="retry">Return to Office</button>
+        <p class="level-badge" data-win="level" hidden></p>
+        <ul class="hit-list" data-win="ledger"></ul>
+        <button type="button" class="btn btn-block btn-primary" data-action="return-office">Return to Office</button>
       </div>
     </div>
 
@@ -924,7 +1446,9 @@ function buildShell() {
         <dl class="summary-list">
           <div><dt>Total costs</dt><dd data-autopsy="total">$0</dd></div>
         </dl>
-        <button type="button" class="btn btn-block btn-primary" data-action="retry">Retry Job 01</button>
+        <button type="button" class="btn btn-block btn-primary" data-action="retry">Retry Job</button>
+        <button type="button" class="btn btn-block btn-secondary" data-action="return-office">Return to Office</button>
+        <button type="button" class="btn btn-block btn-secondary" data-action="start-fresh">Start Fresh</button>
       </div>
     </div>
   `;
@@ -985,27 +1509,132 @@ function bindControls() {
       boundActions.setAwayPolicy(next);
       return;
     }
-    if (target.dataset.action === 'setup-back') {
-      setupStep = Math.max(1, setupStep - 1);
+    if (target.dataset.officeTab) {
+      officeTab = target.dataset.officeTab;
+      planningJobId = null;
+      lastOfficeSig = '';
       playSfx('cardSnap');
       renderUI(currentState());
       return;
     }
-    if (target.dataset.action === 'setup-next') {
-      const state = currentState();
-      if (state && permitChosen(state)) setupStep = 2;
+    if (target.dataset.planJob) {
+      beginPlanning(target.dataset.planJob);
+      return;
+    }
+    if (target.dataset.action === 'back-to-jobs') {
+      planningJobId = null;
+      setupStep = 1;
+      lastOfficeSig = '';
       playSfx('cardSnap');
-      renderUI(state);
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.action === 'back-jobsite') {
+      hubOverlay = false;
+      officeOpen = false;
+      planningJobId = null;
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.action === 'open-hub') {
+      hubOverlay = true;
+      officeOpen = false;
+      officeTab = 'jobs';
+      lastOfficeSig = '';
+      renderUI(currentState());
       return;
     }
     if (target.dataset.stepJump) {
       const step = Number(target.dataset.stepJump);
       const state = currentState();
-      if (state && (step <= setupStep || canEnterStep(state, step) || stepDone(state, step))) {
-        setupStep = clamp(step, 1, 4);
+      const job = state && selectJobBoard(state, TUNE).find((entry) => entry.id === planningJobId);
+      if (job && (step <= setupStep || canEnterStep(state, job, step) || stepDone(state, job, step))) {
+        setupStep = clamp(step, 1, 5);
         playSfx('cardSnap');
         renderUI(state);
       }
+      return;
+    }
+    if (target.dataset.financing) {
+      if (target.disabled) return;
+      draft.financing = target.dataset.financing;
+      setupStep = 2;
+      playSfx('cardSnap');
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.permit) {
+      draft.permit = target.dataset.permit;
+      setupStep = 3;
+      playSfx('cardSnap');
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.action === 'site-safety') {
+      if (target.disabled) return;
+      draft.safetyPrep = target.getAttribute('aria-pressed') !== 'true';
+      playSfx('cardSnap');
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.machine) {
+      const state = currentState();
+      const job = state && selectJobBoard(state, TUNE).find((entry) => entry.id === planningJobId);
+      if (job) toggleMachine(job, target.dataset.machine);
+      if (job && machinesSatisfyDraft(job) && (job.tier < 3 || (job.requiredMachineTypes || []).length <= 1)) {
+        setupStep = 4;
+      }
+      playSfx('cardSnap');
+      lastSetupSig = '';
+      const machinesHost = rootEl.querySelector('[data-setup="machines"]');
+      if (machinesHost) machinesHost.dataset.sig = '';
+      renderUI(state);
+      return;
+    }
+    if (target.dataset.roster) {
+      draft.operatorId = target.dataset.roster;
+      draft.candidateId = null;
+      setupStep = 5;
+      playSfx('cardSnap');
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.hire) {
+      playSfx('cardSnap');
+      const state = currentState();
+      if (state && isPlanning()) {
+        draft.candidateId = target.dataset.hire;
+        draft.operatorId = null;
+        setupStep = 5;
+        renderUI(state);
+        return;
+      }
+      lastEventSig = '';
+      if (boundActions.hireOperator) boundActions.hireOperator(target.dataset.hire);
+      return;
+    }
+    if (target.dataset.buyMachine) {
+      playSfx('cardSnap');
+      lastOfficeSig = '';
+      if (boundActions.purchaseMachine) boundActions.purchaseMachine(target.dataset.buyMachine);
+      return;
+    }
+    if (target.dataset.buyUpgrade) {
+      playSfx('cardSnap');
+      lastOfficeSig = '';
+      if (boundActions.purchaseUpgrade) boundActions.purchaseUpgrade(target.dataset.buyUpgrade);
+      return;
+    }
+    if (target.dataset.raiseApprove) {
+      playSfx('cardSnap');
+      lastOfficeSig = '';
+      if (boundActions.approveOfficeRaise) boundActions.approveOfficeRaise(target.dataset.raiseApprove);
+      return;
+    }
+    if (target.dataset.raiseDecline) {
+      playSfx('cardSnap');
+      lastOfficeSig = '';
+      if (boundActions.declineOfficeRaise) boundActions.declineOfficeRaise(target.dataset.raiseDecline);
       return;
     }
     if (target.dataset.action === 'toggle-office') {
@@ -1025,34 +1654,9 @@ function bindControls() {
       renderUI(currentState());
       return;
     }
-    if (target.dataset.permit) {
-      playSfx('cardSnap');
-      boundActions.choosePermit(target.dataset.permit);
-      return;
-    }
-    if (target.dataset.action === 'site-safety') {
-      const pressed = target.getAttribute('aria-pressed') === 'true';
-      playSfx('cardSnap');
-      if (boundActions.setSiteSafety) boundActions.setSiteSafety(!pressed);
-      return;
-    }
-    if (target.dataset.machine) {
-      playSfx('cardSnap');
-      if (isSetupOpen(currentState() || {})) setupStep = 3;
-      if (boundActions.setMachineTier) boundActions.setMachineTier(target.dataset.machine);
-      return;
-    }
-    if (target.dataset.hire) {
-      playSfx('cardSnap');
-      const state = currentState();
-      if (state && isSetupOpen(state)) setupStep = 4;
-      lastEventSig = '';
-      if (boundActions.hireOperator) boundActions.hireOperator(target.dataset.hire);
-      return;
-    }
     if (target.dataset.action === 'start-job') {
       playSfx('cardSnap');
-      if (boundActions.startJob) boundActions.startJob();
+      launchDraft();
       return;
     }
     if (target.dataset.action === 'assign') {
@@ -1076,14 +1680,22 @@ function bindControls() {
       boundActions.resolveInboxItem(target.dataset.inboxId, target.dataset.inboxChoice);
       lastEventSig = '';
       eventMinimized = false;
+      neighborHintCache = { key: '', result: null };
       return;
     }
     if (target.dataset.action === 'retry') {
-      setupStep = 1;
-      officeOpen = false;
-      eventMinimized = false;
-      lastPoolSig = '';
+      resetUiFlow();
       if (boundActions.retryJob) boundActions.retryJob();
+      return;
+    }
+    if (target.dataset.action === 'return-office') {
+      resetUiFlow();
+      if (boundActions.returnToOffice) boundActions.returnToOffice();
+      return;
+    }
+    if (target.dataset.action === 'start-fresh') {
+      resetUiFlow();
+      if (boundActions.startFresh) boundActions.startFresh();
     }
   });
 
@@ -1092,13 +1704,63 @@ function bindControls() {
   const onSchedule = () => {
     let start = Number(startSel.value);
     let end = Number(endSel.value);
-    const maxHours = firstNumber(TUNE.MAX_SCHEDULED_HOURS_PER_DAY, FALLBACK.maxHours);
+    const maxHours = firstNumber(TUNE.maxScheduledHoursPerDay, 14);
     if (end <= start) end = Math.min(shiftEnd(), start + 1);
     if (end - start > maxHours) end = start + maxHours;
     boundActions.setSchedule(start, end);
   };
   if (startSel) startSel.addEventListener('change', onSchedule);
   if (endSel) endSel.addEventListener('change', onSchedule);
+}
+
+function beginPlanning(jobId) {
+  const state = currentState();
+  const job = state && selectJobBoard(state, TUNE).find((entry) => entry.id === jobId);
+  if (!job || !job.unlocked) return;
+  planningJobId = jobId;
+  setupStep = 1;
+  draft.financing = FINANCING.CASH;
+  draft.permit = null;
+  draft.safetyPrep = hasUpgrade(state, 'upg_safety_kit');
+  draft.machineIds = defaultMachineIds(job);
+  draft.operatorId = (state.crewRoster && state.crewRoster[0] && state.crewRoster[0].id) || null;
+  draft.candidateId = null;
+  lastSetupSig = '';
+  playSfx('cardSnap');
+  renderUI(state);
+}
+
+function launchDraft() {
+  const state = currentState();
+  const job = state && selectJobBoard(state, TUNE).find((entry) => entry.id === planningJobId);
+  if (!job || !canStartJob(state, job) || !boundActions.launchJob) return;
+  boundActions.launchJob({
+    jobId: job.id,
+    financing: draft.financing,
+    permit: draft.permit === PERMIT_STATUS.PERMITTED,
+    permitStatus: draft.permit,
+    safetyPrep: draft.safetyPrep,
+    machineIds: draft.machineIds.slice(),
+    operatorId: draft.operatorId,
+    candidateId: draft.candidateId,
+  });
+  const next = currentState();
+  if (next && next.jobSetupComplete) {
+    planningJobId = null;
+    hubOverlay = false;
+  }
+}
+
+function resetUiFlow() {
+  planningJobId = null;
+  setupStep = 1;
+  officeTab = 'jobs';
+  officeOpen = false;
+  hubOverlay = false;
+  eventMinimized = false;
+  lastOfficeSig = '';
+  lastSetupSig = '';
+  lastEventSig = '';
 }
 
 function currentState() {
@@ -1140,33 +1802,8 @@ function syncPayoutSfx(state) {
   lastWon = won;
 }
 
-function renderBoardSelections(state) {
-  const permitText = state.permitStatus === PERMIT_STATUS.PERMITTED
-    ? `City permit ${formatCash(permitCost())}`
-    : state.permitStatus === PERMIT_STATUS.UNPERMITTED
-      ? 'Fly-by-night: skip permit $0'
-      : 'No permit pinned yet';
-  setText('[data-slot-preview="permit"]', permitText);
-
-  const tier = machineCatalog()[machineTierId(state)];
-  setText('[data-slot-preview="machine"]', tier ? `${tier.name}, ${formatCash(tier.hourly)}/hr` : 'Standard Diesel');
-
-  const hiredId = state.pendingHireId || state.activeOperatorId;
-  const hired = candidateList(state).find((entry) => entry.id === hiredId);
-  if (hired) {
-    const info = operatorTierInfo(hired.tier);
-    setText(
-      '[data-slot-preview="crew"]',
-      `${hired.name}, ${info.label}, ${formatCash(hired.wage)}/hr`,
-    );
-  } else {
-    setText('[data-slot-preview="crew"]', 'No operator pinned');
-  }
-
-  const safetyPreview = rootEl.querySelector('[data-slot-preview="permit"]');
-  if (safetyPreview && state.safetyPrep) {
-    safetyPreview.textContent = `${permitText}, safety on`;
-  }
+function paintOfficeArt() {
+  paintSetupArt();
 }
 
 function paintSetupArt() {
@@ -1175,7 +1812,7 @@ function paintSetupArt() {
     const key = 'site-preview-textures';
     if (host.dataset.ready === key) return;
     host.innerHTML = `
-      <div class="site-preview" role="img" aria-label="Oak Creek staked house pad on grass">
+      <div class="site-preview" role="img" aria-label="Staked job pad on grass">
         <span class="site-preview-pad" aria-hidden="true"></span>
         <span class="site-preview-grade" aria-hidden="true"></span>
         <span class="site-preview-stake stake-tl" aria-hidden="true"></span>
@@ -1188,25 +1825,30 @@ function paintSetupArt() {
   });
 
   rootEl.querySelectorAll('[data-machine-art]').forEach((host) => {
-    const tier = host.getAttribute('data-machine-art') || 'standardDiesel';
-    const path = listedArtPath(machineSpriteKeys(tier), MACHINE_SPRITE_FALLBACKS[tier]);
-    const key = path || `svg:${tier}`;
+    const id = host.getAttribute('data-machine-art') || 'standardDieselSkid';
+    const path = machineSpritePath(id);
+    const key = path || `svg:${id}`;
     if (host.dataset.ready === key) return;
     if (path) {
       host.innerHTML = '';
       const img = document.createElement('img');
-      img.alt = machineCatalog()[tier] ? machineCatalog()[tier].name : 'Skid steer';
+      img.alt = (TUNE.machines[id] && TUNE.machines[id].name) || 'Machine';
       img.onload = () => {
         host.dataset.ready = key;
       };
       img.onerror = () => {
-        host.innerHTML = skidSteerSvg(tier);
-        host.dataset.ready = `svg:${tier}`;
+        const fallback = ASSET_SPRITE_FALLBACKS[id];
+        if (fallback && img.src.indexOf(fallback) === -1) {
+          img.src = fallback;
+          return;
+        }
+        host.innerHTML = skidSteerSvg(id);
+        host.dataset.ready = `svg:${id}`;
       };
       img.src = path;
       host.appendChild(img);
     } else {
-      host.innerHTML = skidSteerSvg(tier);
+      host.innerHTML = skidSteerSvg(id);
       host.dataset.ready = key;
     }
   });
@@ -1219,7 +1861,7 @@ function paintSetupArt() {
     if (path) {
       host.innerHTML = '';
       const img = document.createElement('img');
-      img.alt = `${operatorTierInfo(tier).label} operator`;
+      img.alt = `${operatorTierInfo(tier === 'master' ? 'experienced' : tier).label} operator`;
       img.onload = () => {
         host.dataset.ready = key;
       };
@@ -1236,13 +1878,31 @@ function paintSetupArt() {
   });
 }
 
+function machineSpritePath(id) {
+  const spec = TUNE.machines[id];
+  if (id === 'miniExcavator' || (spec && spec.machineType === 'miniExcavator')) {
+    return listedArtPath(['sprite.miniExcavator'], MACHINE_SPRITE_FALLBACKS.miniExcavator);
+  }
+  if (id === 'compactDozer' || (spec && spec.machineType === 'compactDozer')) {
+    return listedArtPath(['sprite.compactDozer'], MACHINE_SPRITE_FALLBACKS.compactDozer);
+  }
+  const noise = spec ? spec.noiseTier : id;
+  if (noise === 'loudDiesel' || id === 'loudDieselSkid') {
+    return listedArtPath(['sprite.skidLoud'], MACHINE_SPRITE_FALLBACKS.loudDieselSkid);
+  }
+  if (noise === 'electric' || id === 'electricSkid') {
+    return listedArtPath(['sprite.skidElectric'], MACHINE_SPRITE_FALLBACKS.electricSkid);
+  }
+  return listedArtPath(['sprite.skidStandard', 'machine.skidSteer'], MACHINE_SPRITE_FALLBACKS.standardDieselSkid);
+}
+
 function loadArtManifest() {
   fetch('art/manifest.json')
     .then((response) => (response.ok ? response.json() : null))
     .then((manifest) => {
       artManifest = manifest;
       lastStagePainted = -1;
-      lastPoolSig = '';
+      lastOfficeSig = '';
       if (rootEl) {
         const stage = Number(rootEl.querySelector('[data-jobsite="art"]')?.dataset.stage || 0);
         paintJobsite(stage, currentState());
@@ -1270,16 +1930,13 @@ function paintCrewArt() {
   const machineHost = rootEl.querySelector('[data-crew="machine-art"]');
   const operatorHost = rootEl.querySelector('[data-crew="operator-art"]');
   const state = currentState();
-  const tier = state ? machineTierId(state) : 'standardDiesel';
-  const machinePath = listedArtPath(machineSpriteKeys(tier), MACHINE_SPRITE_FALLBACKS[tier])
-    || (artAsset('machine.skidSteer') && artAsset('machine.skidSteer').path);
-  const assigned = state && state.equipment && state.equipment[0]
-    ? safeAssigned(state, state.equipment[0].id)
-    : null;
+  const machine = state && state.equipment && state.equipment[0];
+  const machineId = (machine && (machine.machineId || machine.noiseTier)) || 'standardDieselSkid';
+  const machinePath = machineSpritePath(machineId);
+  const assigned = machine ? safeAssigned(state, machine.id) : null;
   const opTier = (assigned && assigned.tier) || 'intermediate';
-  const operatorPath = listedArtPath(portraitKeys(opTier), PORTRAIT_FALLBACKS[opTier])
-    || (artAsset('crew.operator') && artAsset('crew.operator').path);
-  paintHostArt(machineHost, machinePath, 'svg-machine', () => skidSteerSvg(tier), 'Skid Steer');
+  const operatorPath = listedArtPath(portraitKeys(opTier), PORTRAIT_FALLBACKS[opTier]);
+  paintHostArt(machineHost, machinePath, 'svg-machine', () => skidSteerSvg(machineId), (machine && machine.name) || 'Machine');
   paintHostArt(operatorHost, operatorPath, 'svg-operator', () => operatorSvg(opTier), 'Operator');
 }
 
@@ -1306,37 +1963,6 @@ function paintHostArt(host, path, fallbackKey, fallbackHtml, alt) {
   }
 }
 
-function artAsset(key) {
-  if (!artManifest || !artManifest.assets) return null;
-  const direct = artManifest.assets[key];
-  if (direct) return direct;
-  const aliases = {
-    'ui.permit.permitted': 'ui.permitPermitted',
-    'ui.inbox': 'ui.siteInbox',
-  };
-  return artManifest.assets[aliases[key]] || null;
-}
-
-function manifestPaths() {
-  const paths = new Set();
-  if (!artManifest) return paths;
-  const bag = [];
-  if (artManifest.assets && typeof artManifest.assets === 'object') {
-    bag.push(...Object.values(artManifest.assets));
-  }
-  ['sprites', 'textures', 'portraits'].forEach((group) => {
-    if (artManifest[group] && typeof artManifest[group] === 'object') {
-      bag.push(...Object.values(artManifest[group]));
-    }
-  });
-  bag.forEach((entry) => {
-    if (!entry) return;
-    if (typeof entry === 'string') paths.add(entry);
-    else if (entry.path) paths.add(entry.path);
-  });
-  return paths;
-}
-
 function listedArtPath(keys, fallback) {
   if (artManifest && artManifest.assets) {
     for (const key of keys) {
@@ -1348,30 +1974,26 @@ function listedArtPath(keys, fallback) {
   return '';
 }
 
-function machineSpriteKeys(tier) {
-  if (tier === 'loudDiesel') return ['sprite.skidLoud', 'sprite.skid-loud', 'machine.skidLoud'];
-  if (tier === 'electric') return ['sprite.skidElectric', 'sprite.skid-electric', 'machine.skidElectric'];
-  return ['sprite.skidStandard', 'sprite.skid-standard', 'machine.skidStandard'];
+function portraitKeys(tier) {
+  if (tier === 'beginner') return ['portrait.operatorBeginner'];
+  if (tier === 'experienced' || tier === 'master') return ['portrait.operatorExperienced'];
+  return ['portrait.operatorIntermediate', 'crew.operator'];
 }
 
-function portraitKeys(tier) {
-  if (tier === 'beginner') {
-    return ['portrait.operatorBeginner', 'portrait.beginner', 'portraits.operatorBeginner', 'portraits.beginner', 'crew.beginner'];
-  }
-  if (tier === 'experienced') {
-    return ['portrait.operatorExperienced', 'portrait.experienced', 'portraits.operatorExperienced', 'portraits.experienced', 'crew.experienced'];
-  }
-  return ['portrait.operatorIntermediate', 'portrait.intermediate', 'portraits.operatorIntermediate', 'portraits.intermediate', 'crew.intermediate', 'crew.operator'];
+function portraitTierForLevel(entry) {
+  const hired = entry.hiredTier;
+  if (hired === 'beginner' || hired === 'intermediate' || hired === 'experienced') return hired;
+  if ((entry.level || 1) >= 3) return 'experienced';
+  if ((entry.level || 1) === 2) return 'intermediate';
+  return 'beginner';
 }
 
 function skidSteerSvg(tier) {
-  const body = tier === 'electric' ? '#3d6d78' : tier === 'loudDiesel' ? '#b85a12' : '#d97706';
-  const cab = tier === 'electric' ? '#2b515a' : tier === 'loudDiesel' ? '#8a4310' : '#f59e0b';
+  const body = tier === 'electric' || tier === 'electricSkid' ? '#3d6d78' : tier === 'loudDiesel' || tier === 'loudDieselSkid' ? '#b85a12' : '#d97706';
   return `
-    <svg viewBox="0 0 96 64" role="img" aria-label="Skid Steer">
+    <svg viewBox="0 0 96 64" role="img" aria-label="Machine">
       <rect x="10" y="24" width="70" height="22" rx="4" fill="${body}"/>
-      <rect x="22" y="10" width="30" height="18" rx="3" fill="${cab}"/>
-      <rect x="70" y="18" width="16" height="10" rx="2" fill="#b45309"/>
+      <rect x="22" y="10" width="30" height="18" rx="3" fill="#f59e0b"/>
       <circle cx="26" cy="50" r="9" fill="#1f2933"/>
       <circle cx="66" cy="50" r="9" fill="#1f2933"/>
     </svg>
@@ -1385,8 +2007,6 @@ function operatorSvg(tier) {
       <circle cx="32" cy="18" r="12" fill="#f1d2a8"/>
       <rect x="18" y="8" width="28" height="8" rx="3" fill="#f4d35e"/>
       <rect x="16" y="32" width="32" height="28" rx="6" fill="${vest}"/>
-      <rect x="20" y="60" width="10" height="16" fill="#1f3b2c"/>
-      <rect x="34" y="60" width="10" height="16" fill="#1f3b2c"/>
     </svg>
   `;
 }
@@ -1410,169 +2030,77 @@ function iconSpeaker(muted) {
   return '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 6.1 H5 L8.2 3.4 V12.6 L5 9.9 H2.4 Z" fill="currentColor"/><path d="M10.3 5.4 C11.5 6.4 11.5 9.6 10.3 10.6 M12.1 4 C14 5.7 14 10.3 12.1 12" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 }
 
-function permitCost() {
-  return firstNumber(TUNE.PERMIT_COST, TUNE.permitCost, FALLBACK.permitCost);
-}
-
-function safetyCost() {
-  return firstNumber(
-    TUNE.inspection && TUNE.inspection.safetyPrepCost,
-    TUNE.SAFETY_PREP_COST,
-    TUNE.SITE_SAFETY_SETUP_COST,
-    FALLBACK.safetyCost,
-  );
-}
-
 function bribeCost() {
-  return firstNumber(
-    TUNE.neighborEncounter && TUNE.neighborEncounter.bribeCost,
-    TUNE.NEIGHBOR_BRIBE_COST,
-    TUNE.NEIGHBOR_PAYOFF_COST,
-    FALLBACK.bribeCost,
-  );
+  return firstNumber(TUNE.neighborEncounter && TUNE.neighborEncounter.bribeCost, 150);
 }
 
 function quietHoursStart() {
-  return firstNumber(
-    TUNE.PERMITTED_DAY_START,
-    TUNE.ordinanceWindows && TUNE.ordinanceWindows.permittedDayStart,
-    TUNE.QUIET_HOURS_START,
-    FALLBACK.quietStart,
-  );
+  return firstNumber(TUNE.quietHoursStart, 8);
 }
 
 function quietHoursEnd() {
-  return firstNumber(TUNE.QUIET_HOURS_END, TUNE.PERMITTED_DAY_END, FALLBACK.quietEnd);
+  return firstNumber(TUNE.quietHoursEnd, 18);
 }
 
 function shiftStart() {
-  return firstNumber(TUNE.ALLOWED_SHIFT_START, FALLBACK.shiftStart);
+  return firstNumber(TUNE.allowedShiftStart, 5);
 }
 
 function shiftEnd() {
-  return firstNumber(TUNE.ALLOWED_SHIFT_END, FALLBACK.shiftEnd);
+  return firstNumber(TUNE.allowedShiftEnd, 21);
 }
 
 function speedOptions() {
-  return Array.isArray(TUNE.TEST_SPEED_MULTIPLIERS) && TUNE.TEST_SPEED_MULTIPLIERS.length
-    ? TUNE.TEST_SPEED_MULTIPLIERS
-    : FALLBACK.speeds;
-}
-
-function machineCatalog() {
-  const tiers = TUNE.machineNoiseTiers || TUNE.MACHINE_NOISE_TIERS || {};
-  const catalog = {};
-  ['loudDiesel', 'standardDiesel', 'electric'].forEach((id) => {
-    const fallback = FALLBACK.machines[id];
-    const fromTune = tiers[id] || (id === 'electric' ? tiers.silentElectric : null) || {};
-    const fuel = optionalNumber(fromTune.fuelPerHr, fromTune.fuel);
-    const wear = optionalNumber(fromTune.wearPerHr, fromTune.wear);
-    const hourly = fuel != null || wear != null
-      ? (fuel || 0) + (wear || 0)
-      : firstNumber(fromTune.hourly, fromTune.costPerHr, fallback.hourly);
-    catalog[id] = {
-      id,
-      name: fallback.name || fromTune.name,
-      hourly,
-      upfront: firstNumber(fromTune.upfrontCost, fromTune.upfront, fallback.upfront),
-      noise: fallback.noise,
-    };
-  });
-  return catalog;
-}
-
-function machineMeta(info) {
-  const upfront = info.upfront ? ` + ${formatCash(info.upfront)} upfront` : '';
-  return `${formatCash(info.hourly)}/hr${upfront}, ${info.noise}`;
-}
-
-function machineTierId(state) {
-  const raw = state.machineTier || (state.equipment && state.equipment[0] && (state.equipment[0].tier || state.equipment[0].noiseTier)) || 'standardDiesel';
-  return raw === 'silentElectric' ? 'electric' : raw;
+  return Array.isArray(TUNE.testSpeedMultipliers) && TUNE.testSpeedMultipliers.length
+    ? TUNE.testSpeedMultipliers
+    : [1, 10, 60];
 }
 
 function operatorTierInfo(tier) {
-  const key = FALLBACK.operators[tier] ? tier : 'intermediate';
-  const fallback = FALLBACK.operators[key];
-  const fromTune = (TUNE.OPERATOR_TIERS || TUNE.operatorTiers || TUNE.HIRE_TIERS || {})[key] || {};
+  const key = TUNE.operatorTiers[tier] ? tier : 'intermediate';
+  const fromTune = TUNE.operatorTiers[key];
+  const risk = key === 'beginner' ? 'High mistake and strike risk' : key === 'experienced' ? 'Low risk' : 'Balanced risk';
   return {
     tier: key,
-    label: fromTune.label || fromTune.name || fallback.label,
-    wage: firstNumber(fromTune.wage, fromTune.wagePerHr, fallback.wage),
-    hireCost: firstNumber(fromTune.hireCost, fromTune.hireFee, fallback.hireCost),
-    speed: firstNumber(fromTune.speed, fromTune.speedMul, fallback.speed),
-    risk: fallback.risk,
+    label: fromTune.name,
+    wage: fromTune.wagePerHr,
+    hireCost: fromTune.hireFee,
+    speed: fromTune.speedMul,
+    risk,
   };
 }
 
 function candidateList(state) {
   const pool = Array.isArray(state.candidatePool) ? state.candidatePool : [];
-  if (pool.length > 0) {
-    return pool.map((candidate) => {
-      const tier = operatorTierInfo(candidate.tier);
-      return {
-        ...candidate,
-        wage: firstNumber(candidate.wage, tier.wage),
-        hireCost: firstNumber(candidate.hireCost, tier.hireCost),
-        speedMultiplier: firstNumber(candidate.speedMultiplier, candidate.speed, tier.speed),
-        tier: candidate.tier || tier.tier,
-      };
-    });
-  }
-  return Object.keys(FALLBACK.operators).map((tier) => {
-    const info = operatorTierInfo(tier);
+  return pool.map((candidate) => {
+    const tier = operatorTierInfo(candidate.tier);
     return {
-      id: `cand-${tier}`,
-      name: tier === 'beginner' ? 'Luis Ortega' : tier === 'experienced' ? 'Wes Harlan' : 'Hank Briggs',
-      wage: info.wage,
-      hireCost: info.hireCost,
-      speedMultiplier: info.speed,
-      tier,
+      ...candidate,
+      wage: firstNumber(candidate.wage, tier.wage),
+      hireCost: firstNumber(candidate.hireCost, candidate.hireFee, tier.hireCost),
+      speedMultiplier: firstNumber(candidate.speedMultiplier, candidate.speedMul, tier.speed),
+      tier: candidate.tier || tier.tier,
     };
   });
 }
 
-function canStartJob(state) {
-  if (state.permitStatus !== PERMIT_STATUS.PERMITTED && state.permitStatus !== PERMIT_STATUS.UNPERMITTED) {
-    return false;
-  }
-  const selectedId = state.pendingHireId || state.activeOperatorId;
-  return Boolean((state.candidatePool || []).some((entry) => entry.id === selectedId));
-}
-
-function startBlockReason(state) {
-  if (state.permitStatus !== PERMIT_STATUS.PERMITTED && state.permitStatus !== PERMIT_STATUS.UNPERMITTED) {
-    return 'Choose a permit option';
-  }
-  return 'Hire an operator';
-}
-
-function setupUpfront(state) {
-  let total = 0;
-  if (state.permitStatus === PERMIT_STATUS.PERMITTED) total += permitCost();
-  if (state.safetyPrep) total += safetyCost();
-  if (machineTierId(state) === 'electric') total += machineCatalog().electric.upfront;
-  const selectedId = state.pendingHireId || state.activeOperatorId;
-  const hired = (state.candidatePool || []).find((entry) => entry.id === selectedId);
-  if (hired) total += firstNumber(hired.hireCost, hired.hireFee, 0);
-  return total;
-}
-
 function dailyBurn(state, hours) {
-  const machine = machineCatalog()[machineTierId(state)] || FALLBACK.machines.standardDiesel;
-  const assigned = state.equipment && state.equipment[0]
-    ? safeAssigned(state, state.equipment[0].id)
-    : null;
+  const machine = state.equipment && state.equipment[0];
+  const spec = machine && machine.machineId ? TUNE.machines[machine.machineId] : TUNE.machines.standardDieselSkid;
+  const hourly = spec
+    ? (machine && machine.owned ? spec.fuelPerHrOwned + spec.wearPerHrOwned : spec.fuelPerHrRented + spec.wearPerHrRented)
+    : 11;
+  const assigned = machine ? safeAssigned(state, machine.id) : null;
   const wage = assigned && Number.isFinite(assigned.wage) ? assigned.wage : 0;
-  return (machine.hourly + wage) * hours;
+  return (hourly + wage) * hours;
 }
 
-function complaintCue(state, startHour, endHour, offQuiet) {
-  const machine = machineTierId(state);
-  if (machine === 'electric' && offQuiet === 0) return 'Complaint risk: near zero with silent electric in daytime hours.';
-  if (offQuiet === 0 && machine !== 'loudDiesel') return 'Complaint risk: low while hours stay inside quiet hours.';
-  if (machine === 'loudDiesel' && offQuiet > 0) return 'Complaint risk: high. Loud equipment and off-hour work raise neighbor trouble.';
-  if (machine === 'loudDiesel') return 'Complaint risk: elevated. Loud cheap diesel raises neighbor complaint odds.';
+function complaintCue(state, offQuiet) {
+  const machine = state.equipment && state.equipment[0];
+  const noise = machine && machine.noiseTier;
+  if (noise === 'electric' && offQuiet === 0) return 'Complaint risk: near zero with silent electric in daytime hours.';
+  if (offQuiet === 0 && noise !== 'loudDiesel') return 'Complaint risk: low while hours stay inside quiet hours.';
+  if (noise === 'loudDiesel' && offQuiet > 0) return 'Complaint risk: high. Loud equipment and off-hour work raise neighbor trouble.';
   if (offQuiet >= 3) return 'Complaint risk: high. Hours outside quiet hours raise neighbor trouble.';
   return 'Complaint risk: elevated. Hours outside quiet hours raise neighbor complaint odds.';
 }
@@ -1585,16 +2113,15 @@ function offQuietHours(startHour, endHour, quietStart, quietEnd) {
   return count;
 }
 
-function totalHoursBanked(state) {
-  if (Number.isFinite(state.totalHoursBanked)) return state.totalHoursBanked;
-  const phases = Array.isArray(TUNE.PHASES) ? TUNE.PHASES : [];
+function totalHoursBanked(state, job) {
+  const phases = (job && job.phases) || TUNE.phases || [];
   let total = 0;
   const index = Number.isFinite(state.phaseIndex) ? state.phaseIndex : 0;
   for (let i = 0; i < index && i < phases.length; i += 1) {
     total += phases[i].machineHours || 0;
   }
   total += Number.isFinite(state.phaseHoursBanked) ? state.phaseHoursBanked : 0;
-  if (state.jobStatus === JOB_STATUS.WON) return firstNumber(TUNE.TOTAL_MACHINE_HOURS, FALLBACK.totalHours);
+  if (state.jobStatus === JOB_STATUS.WON) return firstNumber(job && job.totalMachineHours, 44);
   return total;
 }
 
@@ -1602,13 +2129,12 @@ function safePhase(state) {
   try {
     return getCurrentPhase(state, TUNE);
   } catch {
-    const phases = TUNE.PHASES || [];
+    const phases = getJobPhases(state, TUNE);
     return phases[state.phaseIndex] || null;
   }
 }
 
 function safePadStage(state) {
-  if (Number.isFinite(state.padStage)) return clamp(state.padStage, 0, 4);
   try {
     return getPadStage(state, TUNE);
   } catch {
@@ -1632,14 +2158,12 @@ function operatorsAvailable(state) {
 }
 
 function skillLabel(operator, machine) {
-  const type = (machine && machine.type) || TUNE.STARTING_MACHINE_TYPE || 'skidSteer';
+  const type = (machine && machine.type) || TUNE.startingMachineType || 'skidSteer';
   const hours = operator.skillHoursByMachine && Number.isFinite(operator.skillHoursByMachine[type])
     ? operator.skillHoursByMachine[type]
-    : 0;
-  const tiers = Array.isArray(TUNE.SKILL_TIERS) ? TUNE.SKILL_TIERS : [];
-  const match = tiers.find((tier) => hours >= tier.minHours && (tier.maxHours == null || hours <= tier.maxHours));
-  if (match) return `Lv ${match.level} ${match.name} (${formatHours(hours)} hrs)`;
-  return `${formatHours(hours)} hrs logged`;
+    : operator.totalMachineHrs || 0;
+  const level = crewLevelFromHours(operator.totalMachineHrs || hours, TUNE);
+  return `Lv ${level.level} ${level.title} (${formatHours(hours)} hrs)`;
 }
 
 const LEDGER_COST_KEYS = [
@@ -1657,6 +2181,8 @@ const LEDGER_COST_KEYS = [
   'safetyFines',
   'utilityWater',
   'utilityElectric',
+  'financeFee',
+  'creditPrincipal',
 ];
 
 const LEDGER_COST_LABELS = {
@@ -1674,6 +2200,8 @@ const LEDGER_COST_LABELS = {
   safetyFines: 'Site safety fines',
   utilityWater: 'Water line strike',
   utilityElectric: 'Electrical line strike',
+  financeFee: 'Credit line fee',
+  creditPrincipal: 'Credit line principal',
 };
 
 function ledgerValue(ledger, key) {
@@ -1685,24 +2213,54 @@ function ledgerCosts(ledger) {
 }
 
 function jobLedger(state) {
+  if (state.lastJobAutopsy && state.lastJobAutopsy.ledger) return state.lastJobAutopsy.ledger;
   if (state.winSummary && state.winSummary.ledger) return state.winSummary.ledger;
   if (state.jobAutopsy && state.jobAutopsy.ledger) return state.jobAutopsy.ledger;
   return state.ledger || {};
 }
 
 function winSummary(state) {
-  const summary = state.winSummary && typeof state.winSummary === 'object' ? state.winSummary : {};
+  const autopsy = state.lastJobAutopsy || {};
   const ledger = jobLedger(state);
   const payout = ledgerValue(ledger, 'draws') + ledgerValue(ledger, 'finalPayout');
   const bonus = ledgerValue(ledger, 'onTimeBonus');
   const costs = ledgerCosts(ledger);
-  const startCash = firstNumber(TUNE.startCash, TUNE.STARTING_CASH, 2500);
-  const profit = firstNumber(
-    summary.profit,
-    summary.netProfit,
-    Number.isFinite(state.cash) ? state.cash - startCash : payout + bonus - costs,
-  );
-  return { payout, bonus, costs, profit };
+  const profit = firstNumber(autopsy.netProfit, payout + bonus - costs);
+  const principal = ledgerValue(ledger, 'creditPrincipal') || firstNumber(state.creditPrincipal, 0);
+  const fee = ledgerValue(ledger, 'financeFee') || firstNumber(state.creditFee, 0);
+  const creditText = principal > 0
+    ? `${formatCash(principal)} principal + ${formatCash(fee)} fee`
+    : 'None';
+  const operator = (state.operators || []).find((op) => !op.quitFlag) || (state.operators || [])[0] || null;
+  const xpHours = operator && Number.isFinite(operator.hoursLogged) ? operator.hoursLogged : state.scheduledHoursLogged || 0;
+  const roster = (state.crewRoster || []).find((entry) => operator && entry.id === operator.id);
+  const afterHours = roster ? roster.totalMachineHrs || 0 : xpHours;
+  const beforeHours = Math.max(0, afterHours - xpHours);
+  const beforeLevel = crewLevelFromHours(beforeHours, TUNE);
+  const afterLevel = crewLevelFromHours(afterHours, TUNE);
+  const historyCount = (state.jobHistory || []).length;
+  let tierUnlock = '';
+  if (historyCount === 2) tierUnlock = 'Tier 2 Unlocked';
+  if (historyCount >= 4 && hasUpgrade(state, 'upg_commercial_bond') && (state.unlockedTier || 1) >= 3) {
+    tierUnlock = 'Tier 3 Unlocked';
+  }
+  const ledgerRows = LEDGER_COST_KEYS
+    .filter((key) => Math.round(ledgerValue(ledger, key)) > 0)
+    .map((key) => ({ label: LEDGER_COST_LABELS[key], amount: ledgerValue(ledger, key) }));
+  return {
+    jobName: autopsy.jobName || getActiveJob(state, TUNE).shortName || getActiveJob(state, TUNE).name,
+    payout,
+    bonus,
+    costs,
+    profit,
+    creditText,
+    xpText: `${formatHours(xpHours)} hrs`,
+    leveledUp: afterLevel.level > beforeLevel.level,
+    level: afterLevel.level,
+    levelTitle: afterLevel.title,
+    tierUnlock,
+    ledgerRows,
+  };
 }
 
 function autopsySummary(state) {
@@ -1712,9 +2270,7 @@ function autopsySummary(state) {
     ? raw.topCostHits
     : Array.isArray(raw.topHits)
       ? raw.topHits
-      : Array.isArray(raw.costHits)
-        ? raw.costHits
-        : [];
+      : [];
   const topHits = (sourceHits.length > 0 ? sourceHits : hitsFromLedger(ledger)).map((hit) => ({
     label: hit.label || hit.name || LEDGER_COST_LABELS[hit.key] || 'Cost hit',
     amount: firstNumber(hit.amount, hit.cost, ledgerValue(ledger, hit.key), 0),
@@ -1728,7 +2284,7 @@ function autopsySummary(state) {
 
 function hitsFromLedger(ledger) {
   return LEDGER_COST_KEYS
-    .filter((key) => ledgerValue(ledger, key) > 0)
+    .filter((key) => Math.round(ledgerValue(ledger, key)) > 0)
     .map((key) => ({ key, label: LEDGER_COST_LABELS[key], amount: ledgerValue(ledger, key) }))
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 5);
@@ -1746,12 +2302,6 @@ function inboxBody(type) {
   if (type === 'raise') return 'Your operator asked for a raise. Accept to keep them, or decline and risk a walkout.';
   if (type === 'stopWork' || type === 'inspector') return 'An inspector issued a stop-work. Pay the fine and permit to resume.';
   return 'A site decision is waiting.';
-}
-
-function permitLabel(status) {
-  if (status === PERMIT_STATUS.PERMITTED) return 'Permitted';
-  if (status === PERMIT_STATUS.UNPERMITTED) return 'Unpermitted';
-  return 'Pending';
 }
 
 function setText(selector, value) {
@@ -1791,23 +2341,11 @@ function formatHours(hours) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
-function formatSpeed(speed) {
-  const value = Number.isFinite(speed) ? speed : 1;
-  return `${value.toFixed(2)}x`;
-}
-
 function firstNumber(...values) {
   for (const value of values) {
     if (Number.isFinite(value)) return value;
   }
   return 0;
-}
-
-function optionalNumber(...values) {
-  for (const value of values) {
-    if (Number.isFinite(value)) return value;
-  }
-  return null;
 }
 
 function clamp(value, min, max) {
@@ -1823,3 +2361,5 @@ function escapeHtml(value) {
 }
 
 void lastStagePainted;
+void lastSetupSig;
+void PERMIT_STATUS;
