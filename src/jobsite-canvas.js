@@ -33,7 +33,17 @@ const SKID_DRAW_W = 138;
 const SKID_DRAW_H = 88;
 const TRUCK_DRAW_W = 162;
 const TRUCK_DRAW_H = 78;
+const TRUCK_SPRITE_W = 656;
+const TRUCK_SPRITE_H = 309;
 const TEXTURE_TILE = 112;
+
+/** Dump-bed cavity in source PNG pixels. Cab faces right; bed sits behind it. */
+const TRUCK_BED_CAVITY = [
+  [78, 84],
+  [314, 68],
+  [318, 148],
+  [88, 156],
+];
 
 /** @type {HTMLCanvasElement|null} */
 let canvas = null;
@@ -97,6 +107,7 @@ const exhaust = [];
 
 let latest = null;
 let lastPhase = -1;
+let lastTruckPhase = -1;
 let lastMachineSfxState = '';
 let lastTruckSfxMode = '';
 let mobilizeT = 0;
@@ -356,6 +367,7 @@ function resetEarthwork() {
   truck.load = 0;
   truck.trips = 0;
   truck.mode = 'idle';
+  lastTruckPhase = -1;
 }
 
 function stepScene(state, dt) {
@@ -747,6 +759,13 @@ function stepTruck(phase, progress, dt, rate, site) {
   }
 
   truck.active = true;
+  if (phase !== lastTruckPhase) {
+    lastTruckPhase = phase;
+    truck.mode = 'idle';
+    truck.bedTilt = 0;
+    truck.load = 0;
+    truck.x = -110;
+  }
   truck.y = site.truckWait.y;
   const waitX = phase === 1 ? site.truckWait.x : site.truckDump.x;
   const enterSpeed = 150 * (0.8 + rate * 0.12);
@@ -1250,14 +1269,101 @@ function drawTruck(site) {
 
   const sprite = images.sprites.truck;
   if (sprite) {
-    ctx.drawImage(sprite, -TRUCK_DRAW_W * 0.34, -TRUCK_DRAW_H * 0.78, TRUCK_DRAW_W, TRUCK_DRAW_H);
-    if (truck.load > 0.04) {
-      ctx.fillStyle = truck.loadKind === 'caliche' ? '#d8c49a' : '#3a281c';
-      ctx.fillRect(12, -36 - truck.load * 10, 58, 8 + truck.load * 12);
-    }
+    ctx.drawImage(sprite, truckDrawX(), truckDrawY(), TRUCK_DRAW_W, TRUCK_DRAW_H);
+    drawTruckBedLoad();
   } else {
     drawTruckFallback();
   }
+  ctx.restore();
+}
+
+function truckDrawX() {
+  return -TRUCK_DRAW_W * 0.34;
+}
+
+function truckDrawY() {
+  return -TRUCK_DRAW_H * 0.78;
+}
+
+function truckSpritePoint(sx, sy) {
+  return {
+    x: truckDrawX() + (sx / TRUCK_SPRITE_W) * TRUCK_DRAW_W,
+    y: truckDrawY() + (sy / TRUCK_SPRITE_H) * TRUCK_DRAW_H,
+  };
+}
+
+function truckBedCavityPath() {
+  const points = TRUCK_BED_CAVITY.map(([sx, sy]) => truckSpritePoint(sx, sy));
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i += 1) {
+    ctx.lineTo(points[i].x, points[i].y);
+  }
+  ctx.closePath();
+  return points;
+}
+
+function drawTruckBedLoad() {
+  if (truck.load <= 0.04) return;
+  const caliche = truck.loadKind === 'caliche';
+  const texture = caliche
+    ? (images.textures.caliche || images.textures.gravel)
+    : (images.textures.topsoil || images.textures.cut);
+  const fallback = caliche ? '#d4bc90' : '#4a3424';
+  const fill = Math.max(0.16, Math.min(1, truck.load));
+  const slide = truck.bedTilt * 8;
+
+  ctx.save();
+  truckBedCavityPath();
+  ctx.clip();
+
+  const rearFloor = truckSpritePoint(92 - slide * 0.2, 150);
+  const frontFloor = truckSpritePoint(308, 144);
+  const rearRim = truckSpritePoint(92, 88);
+  const frontRim = truckSpritePoint(308, 74);
+  const bedLeft = Math.min(rearFloor.x, rearRim.x) - 1;
+  const bedRight = Math.max(frontFloor.x, frontRim.x) + 1;
+  const bedTop = Math.min(rearRim.y, frontRim.y);
+  const bedBottom = Math.max(rearFloor.y, frontFloor.y);
+  const bedW = bedRight - bedLeft;
+  const bedH = bedBottom - bedTop;
+  const moundX = (rearFloor.x + frontFloor.x) * 0.5 - slide * 0.4;
+  const floorY = (rearFloor.y + frontFloor.y) * 0.5;
+  const rimY = (rearRim.y + frontRim.y) * 0.5;
+  const moundH = Math.max(4.6, (floorY - rimY) * (0.52 + fill * 0.44));
+  const moundW = Math.max(13, (frontFloor.x - rearFloor.x) * (0.41 + fill * 0.1));
+
+  ctx.save();
+  moundPath(moundX, floorY + 1.2, moundW * 1.08, Math.max(3.4, moundH * 0.62));
+  ctx.clip();
+  if (texture) {
+    paintTexture(texture, bedLeft, bedTop, bedW, bedH, 30);
+  } else {
+    ctx.fillStyle = fallback;
+    ctx.fillRect(bedLeft, bedTop, bedW, bedH);
+  }
+  ctx.restore();
+
+  moundPath(moundX, floorY - moundH * 0.24, moundW, moundH);
+  ctx.save();
+  ctx.clip();
+  if (texture) {
+    paintTexture(texture, bedLeft, bedTop, bedW, bedH, 26);
+  } else {
+    ctx.fillStyle = fallback;
+    ctx.fillRect(bedLeft, bedTop, bedW, bedH);
+  }
+  if (!caliche) {
+    ctx.fillStyle = 'rgba(118, 82, 50, 0.28)';
+    ctx.fillRect(bedLeft, bedTop, bedW, bedH);
+  }
+  const shade = ctx.createLinearGradient(moundX - moundW, rimY, moundX + moundW, floorY);
+  shade.addColorStop(0, caliche ? 'rgba(255, 244, 214, 0.32)' : 'rgba(176, 128, 82, 0.36)');
+  shade.addColorStop(0.48, 'rgba(255, 228, 176, 0.06)');
+  shade.addColorStop(1, 'rgba(24, 14, 8, 0.24)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(bedLeft, bedTop, bedW, bedH);
+  ctx.restore();
   ctx.restore();
 }
 
@@ -1288,8 +1394,15 @@ function drawTruckFallback() {
   ctx.fillStyle = '#8a6840';
   ctx.fillRect(3, -17, 50, 5);
   if (truck.load > 0.04) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(4, -18, 48, 16);
+    ctx.clip();
     ctx.fillStyle = truck.loadKind === 'caliche' ? '#d8c49a' : '#3a281c';
-    ctx.fillRect(5, -18 - truck.load * 10, 46, 8 + truck.load * 10);
+    ctx.beginPath();
+    ctx.ellipse(28, -10 - truck.load * 3, 20, 5 + truck.load * 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
   ctx.restore();
 }

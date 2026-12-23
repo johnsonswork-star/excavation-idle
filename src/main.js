@@ -37,9 +37,9 @@ const FALLBACK_SAFETY_COST = 75;
 const FALLBACK_ELECTRIC_UPFRONT = 350;
 const FALLBACK_BRIBE_COST = 150;
 const FALLBACK_HIRE = {
-  beginner: { wage: 16, hireCost: 100, speed: 0.85, name: 'Riley' },
-  intermediate: { wage: 20, hireCost: 200, speed: 1.0, name: 'Morgan' },
-  experienced: { wage: 25, hireCost: 400, speed: 1.15, name: 'Casey' },
+  beginner: { wage: 16, hireCost: 100, speed: 0.85, name: 'Luis Ortega' },
+  intermediate: { wage: 20, hireCost: 200, speed: 1.0, name: 'Hank Briggs' },
+  experienced: { wage: 25, hireCost: 400, speed: 1.15, name: 'Wes Harlan' },
 };
 
 const actions = {

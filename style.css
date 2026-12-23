@@ -484,14 +484,61 @@ body.play-lock [data-build-stamp] {
 }
 
 .brief-photo {
-  max-height: 2.2rem;
+  height: 4.6rem;
+  max-height: none;
   margin: 0.15rem 0;
+  border: 1px solid rgba(28, 48, 72, 0.45);
+  box-shadow: inset 0 0 16px rgba(16, 12, 8, 0.38);
 }
 
 .brief-photo img {
-  max-height: 2.8rem;
+  width: 100%;
+  height: 100%;
+  max-height: none;
   object-fit: cover;
 }
+
+.site-preview {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background:
+    linear-gradient(180deg, rgba(255, 244, 214, 0.08), rgba(20, 14, 8, 0.18)),
+    url("art/textures/ground-grass.png") center / cover no-repeat;
+}
+
+.site-preview-pad {
+  position: absolute;
+  inset: 18% 14% 20%;
+  background:
+    linear-gradient(180deg, rgba(255, 248, 230, 0.12), rgba(70, 52, 28, 0.12)),
+    url("art/textures/ground-compacted.png") center / cover no-repeat;
+  box-shadow:
+    inset 0 0 0 1px rgba(92, 70, 42, 0.45),
+    0 0 0 2px rgba(196, 176, 132, 0.28);
+}
+
+.site-preview-grade {
+  position: absolute;
+  inset: 22% 18% 24%;
+  border: 1px dashed rgba(92, 64, 32, 0.55);
+  pointer-events: none;
+}
+
+.site-preview-stake {
+  position: absolute;
+  width: 0.28rem;
+  height: 0.72rem;
+  background: #c4a06a;
+  box-shadow: 0.28rem -0.42rem 0 -0.08rem #f07818;
+}
+
+.site-preview-stake.stake-tl { top: 16%; left: 13%; }
+.site-preview-stake.stake-tr { top: 16%; right: 13%; }
+.site-preview-stake.stake-bl { bottom: 16%; left: 13%; }
+.site-preview-stake.stake-br { bottom: 16%; right: 13%; }
 
 .phase-notes {
   display: block;
@@ -580,11 +627,14 @@ body.play-lock [data-build-stamp] {
 }
 
 .office-board[data-step="4"] .brief-photo {
-  max-height: 1.7rem;
+  height: 5.1rem;
+  max-height: 5.1rem;
 }
 
-.office-board[data-step="4"] .brief-photo img {
-  max-height: 1.7rem;
+.office-board[data-step="4"] .brief-photo img,
+.office-board[data-step="4"] .site-preview {
+  height: 100%;
+  max-height: none;
 }
 
 .office-board[data-step="4"] .phase-notes {
@@ -1086,7 +1136,7 @@ body.play-lock [data-build-stamp] {
 .polaroid-card[data-tilt="1"] { transform: rotate(1.6deg); }
 
 .polaroid-photo {
-  height: 7.2rem;
+  height: 8.8rem;
   background: #ddd4c4;
 }
 
@@ -1109,7 +1159,7 @@ body.play-lock [data-build-stamp] {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center top;
+  object-position: center 22%;
 }
 
 .slot-art svg {
@@ -1210,7 +1260,7 @@ body.play-lock [data-build-stamp] {
 .crew-art-slot[data-crew="operator-art"] img {
   height: 6.4rem;
   object-fit: cover;
-  object-position: center top;
+  object-position: center 22%;
 }
 
 .crew-stats {
@@ -1424,6 +1474,11 @@ body.play-lock [data-build-stamp] {
 }
 
 @media (min-width: 48rem) {
+  .app-shell.office-mode {
+    min-height: 100dvh;
+    justify-content: center;
+  }
+
   .app-shell {
     width: min(100%, 58rem);
   }
@@ -1463,11 +1518,14 @@ body.play-lock [data-build-stamp] {
 
   .brief-photo {
     grid-row: 1 / span 6;
+    height: 5.6rem;
     max-height: 5.6rem;
   }
 
-  .brief-photo img {
-    max-height: 5.6rem;
+  .brief-photo img,
+  .site-preview {
+    height: 100%;
+    max-height: none;
   }
 
   .phase-notes {
@@ -1490,7 +1548,7 @@ body.play-lock [data-build-stamp] {
   }
 
   .polaroid-photo {
-    height: 7.4rem;
+    height: 9.2rem;
   }
 
   .polaroid-card .choice-meta,
