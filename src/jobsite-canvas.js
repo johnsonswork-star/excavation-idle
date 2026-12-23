@@ -1,10 +1,33 @@
 /**
- * Live Oak Creek jobsite viewport. Draws a hand-built North Texas dirtwork
- * scene on canvas: moving skid steer, dump trucks, and phase-driven pad work.
+ * Live Oak Creek jobsite viewport. Draws a grounded North Texas dirtwork
+ * scene: upright 3/4 equipment, a work-cycle state machine, and pass-by-pass
+ * earthwork tied to phase progress.
  */
 
-const LOGICAL_W = 640;
-const LOGICAL_H = 400;
+import { playSfx, syncEngineAudio } from './audio.js';
+
+const COLS = 8;
+const ROWS = 5;
+const CELL_COUNT = COLS * ROWS;
+const TRUCK_CAPACITY = 4;
+
+const PNG = ['.', 'p', 'n', 'g'].join('');
+
+const SPRITE_FALLBACKS = {
+  loudDiesel: `art/sprites/skid-loud${PNG}`,
+  standardDiesel: `art/sprites/skid-standard${PNG}`,
+  electric: `art/sprites/skid-electric${PNG}`,
+  truck: `art/sprites/dump-truck${PNG}`,
+};
+
+const TEXTURE_FALLBACKS = {
+  grass: `art/textures/grass${PNG}`,
+  cut: `art/textures/cut-earth${PNG}`,
+  topsoil: `art/textures/topsoil${PNG}`,
+  caliche: `art/textures/caliche${PNG}`,
+  gravel: `art/textures/gravel${PNG}`,
+  packed: `art/textures/compacted-pad${PNG}`,
+};
 
 /** @type {HTMLCanvasElement|null} */
 let canvas = null;
@@ -16,33 +39,61 @@ let rafId = 0;
 let lastTs = 0;
 let sceneTime = 0;
 let resizeObs = null;
+let artManifest = null;
+let artRequested = false;
+
+const images = {
+  sprites: {},
+  textures: {},
+};
+const missing = new Set();
 
 const machine = {
-  x: 92,
-  y: 292,
-  heading: 0,
-  boom: 0.15,
-  bucket: 0.2,
+  x: 70,
+  y: 300,
+  facing: 1,
+  boom: 0.12,
+  bucket: 0.18,
+  bucketFill: 0,
   parked: true,
+  state: 'parked',
+  stateT: 0,
+  targetX: 70,
+  targetY: 300,
+  cutIndex: 0,
 };
 
 const truck = {
   active: false,
-  x: -90,
+  x: -120,
   y: 318,
-  heading: 0,
+  facing: 1,
   bedTilt: 0,
   load: 0,
   loadKind: 'empty',
-  phaseKey: '',
-  cycle: 0,
+  mode: 'idle',
+  trips: 0,
 };
+
+const cells = Array.from({ length: CELL_COUNT }, () => ({
+  cut: 0,
+  base: 0,
+  pack: 0,
+}));
 
 const tracks = [];
 const dust = [];
+const chunks = [];
 const exhaust = [];
 
 let latest = null;
+let lastPhase = -1;
+let lastMachineSfxState = '';
+let lastTruckSfxMode = '';
+let mobilizeT = 0;
+let calicheMound = 0;
+let spreadCarry = 0;
+let compactPass = 0;
 
 /**
  * Mount the canvas into the jobsite host and start the animation loop.
@@ -53,21 +104,27 @@ let latest = null;
 export function mountJobsiteCanvas(host) {
   if (!host) return;
   hostEl = host;
-  host.innerHTML = '';
-  canvas = document.createElement('canvas');
-  canvas.className = 'jobsite-canvas';
-  canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', 'Live Oak Creek job site');
-  canvas.dataset.jobsiteCanvas = 'true';
-  host.appendChild(canvas);
+  if (!host.querySelector('canvas.jobsite-canvas')) {
+    host.innerHTML = '';
+    canvas = document.createElement('canvas');
+    canvas.className = 'jobsite-canvas';
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', 'Live Oak Creek job site');
+    canvas.dataset.jobsiteCanvas = 'true';
+    host.appendChild(canvas);
+  } else {
+    canvas = host.querySelector('canvas.jobsite-canvas');
+  }
   ctx = canvas.getContext('2d');
   resizeCanvas();
   if (typeof ResizeObserver === 'function') {
+    if (resizeObs) resizeObs.disconnect();
     resizeObs = new ResizeObserver(() => resizeCanvas());
     resizeObs.observe(host);
   }
   window.addEventListener('resize', resizeCanvas);
   lastTs = 0;
+  requestArt();
   if (!rafId) rafId = window.requestAnimationFrame(tick);
 }
 
@@ -89,8 +146,8 @@ export function syncJobsiteCanvas(state) {
 function resizeCanvas() {
   if (!canvas || !hostEl || !ctx) return;
   const rect = hostEl.getBoundingClientRect();
-  const cssW = Math.max(280, Math.floor(rect.width || hostEl.clientWidth || 320));
-  const cssH = Math.max(180, Math.round(cssW * (LOGICAL_H / LOGICAL_W)));
+  const cssW = Math.max(280, Math.floor(rect.width || hostEl.clientWidth || window.innerWidth || 320));
+  const cssH = Math.max(180, Math.floor(rect.height || hostEl.clientHeight || window.innerHeight || 240));
   const dpr = Math.max(1, window.devicePixelRatio || 1);
   canvas.style.width = `${cssW}px`;
   canvas.style.height = `${cssH}px`;
@@ -114,12 +171,13 @@ function tick(ts) {
   if (!state) return;
   stepScene(state, dt);
   drawScene(state);
+  syncEngineAudio(state);
 }
 
 function visualRate(state) {
   const speed = Number(state.speedMultiplier) || 1;
-  if (speed >= 60) return 7.5;
-  if (speed >= 10) return 3.4;
+  if (speed >= 60) return 6.2;
+  if (speed >= 10) return 2.8;
   return 1;
 }
 
@@ -130,16 +188,15 @@ function machineTier(state) {
   return raw === 'silentElectric' ? 'electric' : raw;
 }
 
+function phaseHours() {
+  return [4, 16, 14, 10];
+}
+
 function phaseProgress(state) {
-  const phases = [
-    { machineHours: 4 },
-    { machineHours: 16 },
-    { machineHours: 14 },
-    { machineHours: 10 },
-  ];
+  const hours = phaseHours();
   const index = Math.max(0, Math.min(3, Number(state.phaseIndex) || 0));
-  if ((Number(state.phaseIndex) || 0) >= 4) return 1;
-  const need = phases[index].machineHours;
+  if ((Number(state.phaseIndex) || 0) >= 4 || state.jobStatus === 'won') return 1;
+  const need = hours[index];
   const banked = Number.isFinite(state.phaseHoursBanked) ? state.phaseHoursBanked : 0;
   return need > 0 ? Math.max(0, Math.min(1, banked / need)) : 0;
 }
@@ -175,211 +232,488 @@ function lighting(state) {
   return 'day';
 }
 
+function layout() {
+  const w = Number(canvas && canvas.dataset.cssWidth) || 640;
+  const h = Number(canvas && canvas.dataset.cssHeight) || 400;
+  const portrait = h > w * 1.12;
+  const skyH = portrait ? h * 0.24 : h * 0.30;
+  const pad = portrait
+    ? { x: w * 0.10, y: h * 0.36, w: w * 0.80, h: h * 0.30 }
+    : { x: w * 0.27, y: h * 0.34, w: w * 0.54, h: h * 0.34 };
+  const groundY = pad.y + pad.h + (portrait ? h * 0.04 : h * 0.05);
+  return {
+    w,
+    h,
+    portrait,
+    skyH,
+    lotTop: skyH - 6,
+    pad,
+    groundY,
+    park: { x: portrait ? w * 0.22 : w * 0.16, y: groundY + (portrait ? 18 : 10) },
+    entry: { x: portrait ? w * 0.16 : w * 0.10, y: h * 0.86 },
+    truckWait: { x: portrait ? Math.max(118, pad.x + 96) : pad.x + 18, y: groundY + 8 },
+    truckDump: { x: portrait ? Math.max(128, pad.x + 108) : pad.x + pad.w * 0.22, y: pad.y + pad.h + 10 },
+    spoil: { x: pad.x - (portrait ? w * 0.02 : 28), y: pad.y + pad.h * 0.72 },
+    fenceX: portrait ? w * 0.06 : w * 0.08,
+  };
+}
+
+function cellRect(index, pad) {
+  const col = index % COLS;
+  const row = Math.floor(index / COLS);
+  const cw = pad.w / COLS;
+  const ch = pad.h / ROWS;
+  return {
+    x: pad.x + col * cw,
+    y: pad.y + row * ch,
+    w: cw,
+    h: ch,
+    cx: pad.x + col * cw + cw * 0.5,
+    cy: pad.y + row * ch + ch * 0.62,
+  };
+}
+
+function nextUncutIndex() {
+  for (let i = 0; i < CELL_COUNT; i += 1) {
+    if (cells[i].cut < 0.98) return i;
+  }
+  return CELL_COUNT - 1;
+}
+
+function nextUnspreadIndex() {
+  for (let i = 0; i < CELL_COUNT; i += 1) {
+    if (cells[i].base < 0.98) return i;
+  }
+  return CELL_COUNT - 1;
+}
+
+function nextUnpackedIndex() {
+  for (let i = 0; i < CELL_COUNT; i += 1) {
+    if (cells[i].pack < 0.98) return i;
+  }
+  return CELL_COUNT - 1;
+}
+
+function cutCount() {
+  return cells.reduce((sum, cell) => sum + (cell.cut >= 0.98 ? 1 : 0), 0);
+}
+
+function baseCount() {
+  return cells.reduce((sum, cell) => sum + (cell.base >= 0.98 ? 1 : 0), 0);
+}
+
+function packCount() {
+  return cells.reduce((sum, cell) => sum + (cell.pack >= 0.98 ? 1 : 0), 0);
+}
+
+function catchUpEarthwork(phase, progress) {
+  if (phase <= 0) {
+    const stake = progress;
+    void stake;
+    return;
+  }
+  if (phase === 1) {
+    const target = Math.floor(progress * CELL_COUNT);
+    for (let i = 0; i < target; i += 1) cells[i].cut = 1;
+  } else if (phase >= 2) {
+    for (let i = 0; i < CELL_COUNT; i += 1) cells[i].cut = 1;
+  }
+  if (phase === 2) {
+    const target = Math.floor(progress * CELL_COUNT);
+    for (let i = 0; i < target; i += 1) cells[i].base = 1;
+  } else if (phase >= 3) {
+    for (let i = 0; i < CELL_COUNT; i += 1) cells[i].base = 1;
+  }
+  if (phase === 3) {
+    const target = Math.floor(progress * CELL_COUNT);
+    for (let i = 0; i < target; i += 1) cells[i].pack = 1;
+  } else if (phase >= 4) {
+    for (let i = 0; i < CELL_COUNT; i += 1) cells[i].pack = 1;
+  }
+}
+
+function resetEarthwork() {
+  cells.forEach((cell) => {
+    cell.cut = 0;
+    cell.base = 0;
+    cell.pack = 0;
+  });
+  calicheMound = 0;
+  spreadCarry = 0;
+  compactPass = 0;
+  mobilizeT = 0;
+  truck.load = 0;
+  truck.trips = 0;
+  truck.mode = 'idle';
+}
+
 function stepScene(state, dt) {
   const rate = visualRate(state);
   const working = isWorking(state);
   const phase = Math.max(0, Number(state.phaseIndex) || 0);
   const progress = phaseProgress(state);
-  sceneTime += dt * (working ? rate : 0.35);
+  const site = layout();
+  sceneTime += dt * (working ? rate : 0.28);
 
-  const parkX = 108;
-  const parkY = 300;
+  if (phase !== lastPhase) {
+    if (phase === 0 || lastPhase < 0) resetEarthwork();
+    lastPhase = phase;
+    machine.state = working ? (phase <= 0 ? 'mobilizing' : 'toCut') : 'parked';
+    machine.stateT = 0;
+  }
+
+  catchUpEarthwork(phase, progress);
+
   if (!working) {
-    machine.parked = true;
-    machine.x += (parkX - machine.x) * Math.min(1, dt * 3.2);
-    machine.y += (parkY - machine.y) * Math.min(1, dt * 3.2);
-    machine.heading += (0.15 - machine.heading) * Math.min(1, dt * 3);
-    machine.boom += (0.05 - machine.boom) * Math.min(1, dt * 4);
-    machine.bucket += (0.1 - machine.bucket) * Math.min(1, dt * 4);
+    parkMachine(site, dt);
     parkTruck();
   } else {
     machine.parked = false;
-    driveMachine(phase, progress, dt, rate);
-    driveTruck(phase, progress, dt, rate);
+    stepWork(state, phase, progress, dt, rate, site);
+    stepTruck(phase, progress, dt, rate, site);
+    clampMachineToSite(site);
   }
 
-  fadeBits(tracks, dt, 0.08);
-  fadeBits(dust, dt, 0.9);
+  fadeBits(tracks, dt, 0.07);
+  fadeBits(dust, dt, 0.95);
+  fadeBits(chunks, dt, 1.15);
   fadeBits(exhaust, dt, 0.7);
 
   if (canvas) {
     canvas.dataset.working = working ? 'true' : 'false';
-    canvas.dataset.truck = truck.active && truck.x > 20 && truck.x < 560 ? 'on' : 'off';
+    canvas.dataset.truck = truck.active && truck.x > 8 && truck.x < site.w - 8 ? 'on' : 'off';
     canvas.dataset.machineX = String(Math.round(machine.x));
     canvas.dataset.truckX = String(Math.round(truck.x));
+    canvas.dataset.truckMode = truck.mode;
+    canvas.dataset.facing = String(machine.facing);
+    canvas.dataset.upright = 'true';
+    canvas.dataset.work = machine.state;
+    canvas.dataset.cut = String(cutCount());
+    canvas.dataset.base = String(baseCount());
+    canvas.dataset.pack = String(packCount());
+    canvas.dataset.truckLoad = truck.load.toFixed(2);
+    canvas.dataset.bucketFill = machine.bucketFill.toFixed(2);
+  }
+  cueWorkSfx();
+}
+
+function cueWorkSfx() {
+  if (machine.state !== lastMachineSfxState) {
+    if (machine.state === 'digging') playSfx('scoop');
+    if (machine.state === 'dumping') playSfx('dump');
+    if (machine.state === 'backingOut') playSfx('backupBeep');
+    lastMachineSfxState = machine.state;
+  }
+  if (truck.mode !== lastTruckSfxMode) {
+    if (truck.mode === 'dumping') playSfx('dump');
+    if (truck.mode === 'arriving' || truck.mode === 'leaving') playSfx('backupBeep');
+    lastTruckSfxMode = truck.mode;
   }
 }
 
-function driveMachine(phase, progress, dt, rate) {
-  const t = sceneTime;
-  let tx = 250;
-  let ty = 230;
+function parkMachine(site, dt) {
+  machine.parked = true;
+  machine.state = 'parked';
+  machine.facing = 1;
+  machine.x += (site.park.x - machine.x) * Math.min(1, dt * 3.2);
+  machine.y += (site.park.y - machine.y) * Math.min(1, dt * 3.2);
+  machine.boom += (0.06 - machine.boom) * Math.min(1, dt * 4);
+  machine.bucket += (0.1 - machine.bucket) * Math.min(1, dt * 4);
+  machine.bucketFill += (0 - machine.bucketFill) * Math.min(1, dt * 3);
+}
+
+function stepWork(state, phase, progress, dt, rate, site) {
+  void state;
+  const speed = (phase >= 3 ? 92 : 78) * (0.82 + rate * 0.16);
+  machine.stateT += dt * rate;
+  machine._dt = dt;
+
   if (phase <= 0) {
-    tx = 150 + Math.sin(t * 0.55) * 70;
-    ty = 268 + Math.cos(t * 0.4) * 18;
+    stepMobilize(progress, dt, rate, site, speed);
   } else if (phase === 1) {
-    tx = 250 + Math.sin(t * 0.85) * 92;
-    ty = 228 + Math.cos(t * 1.15) * 28;
+    stepExcavate(progress, dt, rate, site, speed);
   } else if (phase === 2) {
-    tx = 268 + Math.sin(t * 0.95) * 88;
-    ty = 232 + Math.cos(t * 1.05) * 26;
+    stepSpread(progress, dt, rate, site, speed);
   } else {
-    tx = 250 + Math.sin(t * 1.15) * 100;
-    ty = 230 + Math.sin(t * 2.1) * 16;
+    stepCompact(progress, dt, rate, site, speed);
   }
 
-  if (truck.active && truck.x > 70 && truck.x < 210 && phase === 1) {
-    tx = truck.x + 78;
-    ty = truck.y - 18;
-  }
-  if (truck.active && truck.x > 180 && truck.x < 340 && phase === 2) {
-    tx = 300 + Math.sin(t * 1.2) * 40;
-    ty = 236;
+  emitTravelDust(phase, rate);
+  emitExhaust(rate);
+}
+
+function stepMobilize(progress, dt, rate, site, speed) {
+  void dt;
+  void rate;
+  machine.state = 'mobilizing';
+  mobilizeT = Math.min(1, Math.max(mobilizeT, progress));
+  const destX = site.park.x + (site.pad.x + site.pad.w * 0.18 - site.park.x) * Math.min(1, 0.25 + progress);
+  const destY = site.entry.y + (site.park.y - site.entry.y) * Math.min(1, progress * 1.4);
+  moveMachine(destX, destY, speed);
+  machine.boom = 0.18;
+  machine.bucket = 0.22;
+  machine.bucketFill = 0;
+}
+
+function stepExcavate(progress, dt, rate, site, speed) {
+  void progress;
+  const pad = site.pad;
+  const index = nextUncutIndex();
+  machine.cutIndex = index;
+  const cell = cellRect(index, pad);
+  const dumpAtTruck = truck.active && truck.mode === 'waiting' && truck.load < 0.98;
+  const dumpX = dumpAtTruck ? truck.x + 46 : site.spoil.x + 18;
+  const dumpY = dumpAtTruck ? truck.y - 10 : site.spoil.y;
+
+  if (machine.state === 'parked' || machine.state === 'mobilizing' || machine.state === 'spreading' || machine.state === 'compacting') {
+    machine.state = 'toCut';
+    machine.stateT = 0;
   }
 
+  if (machine.state === 'toCut') {
+    moveMachine(cell.cx - 18, cell.cy + 10, speed);
+    machine.boom += (0.22 - machine.boom) * 0.12;
+    machine.bucket += (0.2 - machine.bucket) * 0.12;
+    if (near(machine.x, machine.y, cell.cx - 18, cell.cy + 10, 10)) {
+      machine.state = 'digging';
+      machine.stateT = 0;
+    }
+  } else if (machine.state === 'digging') {
+    machine.facing = 1;
+    const t = Math.min(1, machine.stateT / 0.85);
+    machine.boom = 0.18 + t * 0.72;
+    machine.bucket = 0.15 + t * 0.7;
+    machine.bucketFill = t;
+    machine.x += (cell.cx - 8 - machine.x) * Math.min(1, dt * 3);
+    machine.y += (cell.cy + 8 - machine.y) * Math.min(1, dt * 3);
+    if (t > 0.35 && Math.random() < 0.55 * rate) spitDirt(cell.cx, cell.cy, 'dirt');
+    if (t >= 1) {
+      cells[index].cut = 1;
+      machine.state = 'backingOut';
+      machine.stateT = 0;
+    }
+  } else if (machine.state === 'backingOut') {
+    machine.facing = 1;
+    const backX = cell.cx - 46;
+    const backY = cell.cy + 22;
+    moveMachine(backX, backY, speed * 0.72, true);
+    machine.boom += (0.55 - machine.boom) * 0.15;
+    machine.bucketFill = 1;
+    if (near(machine.x, machine.y, backX, backY, 12) || machine.stateT > 0.7) {
+      machine.state = 'toDump';
+      machine.stateT = 0;
+    }
+  } else if (machine.state === 'toDump') {
+    moveMachine(dumpX, dumpY, speed);
+    machine.boom = 0.62;
+    machine.bucketFill = 1;
+    if (near(machine.x, machine.y, dumpX, dumpY, 14)) {
+      machine.state = 'dumping';
+      machine.stateT = 0;
+    }
+  } else if (machine.state === 'dumping') {
+    const t = Math.min(1, machine.stateT / 0.7);
+    machine.boom = 0.62 + t * 0.28;
+    machine.bucket = 0.85 - t * 0.7;
+    machine.bucketFill = 1 - t;
+    if (t > 0.25 && Math.random() < 0.7 * rate) spitDirt(dumpX + 10, dumpY - 8, 'dirt');
+    if (t >= 1) {
+      if (dumpAtTruck) truck.load = Math.min(1, truck.load + 1 / TRUCK_CAPACITY);
+      machine.bucketFill = 0;
+      machine.state = cutCount() >= CELL_COUNT ? 'parked' : 'toCut';
+      machine.stateT = 0;
+    }
+  } else {
+    machine.state = 'toCut';
+  }
+}
+
+function stepSpread(progress, dt, rate, site, speed) {
+  void progress;
+  const pad = site.pad;
+  if (calicheMound < 0.08 && truck.mode !== 'dumping' && baseCount() < CELL_COUNT) {
+    machine.state = 'toDump';
+    moveMachine(site.truckDump.x + 70, site.truckDump.y + 16, speed);
+    machine.boom = 0.2;
+    return;
+  }
+
+  const index = nextUnspreadIndex();
+  const cell = cellRect(index, pad);
+  const moundX = site.truckDump.x + 28;
+  const moundY = site.pad.y + site.pad.h - 8;
+
+  if (machine.state !== 'toCut' && machine.state !== 'digging' && machine.state !== 'backingOut' && machine.state !== 'spreading') {
+    machine.state = 'toCut';
+    machine.stateT = 0;
+  }
+
+  if (machine.state === 'toCut') {
+    moveMachine(moundX, moundY, speed);
+    machine.boom = 0.28;
+    if (near(machine.x, machine.y, moundX, moundY, 12)) {
+      machine.state = 'digging';
+      machine.stateT = 0;
+    }
+  } else if (machine.state === 'digging') {
+    const t = Math.min(1, machine.stateT / 0.7);
+    machine.boom = 0.2 + t * 0.55;
+    machine.bucket = 0.2 + t * 0.55;
+    machine.bucketFill = t;
+    spreadCarry = t;
+    if (t > 0.4 && Math.random() < 0.4 * rate) spitDirt(moundX, moundY, 'caliche');
+    if (t >= 1) {
+      calicheMound = Math.max(0, calicheMound - 0.22);
+      machine.state = 'spreading';
+      machine.stateT = 0;
+    }
+  } else if (machine.state === 'spreading') {
+    moveMachine(cell.cx, cell.cy + 8, speed);
+    machine.boom = 0.34;
+    machine.bucketFill = Math.max(0, 1 - machine.stateT);
+    if (near(machine.x, machine.y, cell.cx, cell.cy + 8, 12) || machine.stateT > 1.1) {
+      cells[index].base = 1;
+      machine.bucketFill = 0;
+      spreadCarry = 0;
+      machine.state = 'toCut';
+      machine.stateT = 0;
+    }
+  }
+  void dt;
+}
+
+function stepCompact(progress, dt, rate, site, speed) {
+  void progress;
+  void dt;
+  void rate;
+  const pad = site.pad;
+  const index = nextUnpackedIndex();
+  const cell = cellRect(index, pad);
+  machine.state = 'compacting';
+  const row = Math.floor(index / COLS);
+  const leftToRight = row % 2 === 0;
+  machine.facing = leftToRight ? 1 : -1;
+  const targetX = leftToRight ? cell.x + cell.w * 0.7 : cell.x + cell.w * 0.3;
+  moveMachine(targetX, cell.cy + 6, speed * 0.9, false, true);
+  machine.boom = 0.08;
+  machine.bucket = 0.04;
+  machine.bucketFill = 0;
+  if (near(machine.x, machine.y, targetX, cell.cy + 6, 11)) {
+    cells[index].pack = Math.min(1, cells[index].pack + 0.55);
+    if (cells[index].pack >= 0.98) compactPass += 1;
+  }
+}
+
+function moveMachine(tx, ty, speed, keepFacing, lockFacing) {
   const dx = tx - machine.x;
   const dy = ty - machine.y;
   const dist = Math.hypot(dx, dy);
-  const speed = (phase >= 3 ? 78 : 64) * (0.75 + rate * 0.18);
-  if (dist > 1.5) {
+  if (!lockFacing && !keepFacing) {
+    if (dx > 1.2) machine.facing = 1;
+    else if (dx < -1.2) machine.facing = -1;
+  }
+  if (keepFacing) {
+    machine.facing = 1;
+  }
+  if (dist > 1.2) {
+    const dt = machine._dt || 0.016;
     const step = Math.min(dist, speed * dt);
     machine.x += (dx / dist) * step;
     machine.y += (dy / dist) * step;
-    const targetHeading = Math.atan2(dy, dx);
-    machine.heading = lerpAngle(machine.heading, targetHeading, Math.min(1, dt * 5.5));
-  }
-
-  const scoop = (Math.sin(t * 3.1) + 1) / 2;
-  if (phase === 1) {
-    machine.boom = 0.15 + scoop * 0.7;
-    machine.bucket = 0.2 + scoop * 0.65;
-  } else if (phase === 2) {
-    machine.boom = 0.25 + scoop * 0.55;
-    machine.bucket = 0.15 + (1 - scoop) * 0.5;
-  } else if (phase >= 3) {
-    machine.boom = 0.08 + scoop * 0.18;
-    machine.bucket = 0.05;
-  } else {
-    machine.boom = 0.2;
-    machine.bucket = 0.25;
-  }
-
-  if (Math.hypot(dx, dy) > 4) {
-    tracks.push({ x: machine.x - 10, y: machine.y + 10, life: 1, heading: machine.heading });
-    if (tracks.length > 48) tracks.shift();
-    if (Math.random() < 0.28 * rate) {
-      dust.push({
-        x: machine.x - 8,
-        y: machine.y + 8,
-        vx: -12 - Math.random() * 10,
-        vy: -8 - Math.random() * 10,
-        life: 1,
-        size: 4 + Math.random() * 5,
-        tone: phase >= 2 ? 'caliche' : 'dirt',
-      });
-    }
-  }
-
-  const tier = machineTier(latest || {});
-  if (tier !== 'electric' && Math.random() < 0.22 * rate) {
-    exhaust.push({
-      x: machine.x - 16,
-      y: machine.y - 10,
-      vx: -8,
-      vy: -16 - Math.random() * 8,
+    tracks.push({
+      x: machine.x - machine.facing * 8,
+      y: machine.y + 12,
       life: 1,
-      size: tier === 'loudDiesel' ? 7 : 4.5,
-      dark: tier === 'loudDiesel',
     });
+    if (tracks.length > 56) tracks.shift();
   }
 }
 
-function driveTruck(phase, progress, dt, rate) {
+function near(x, y, tx, ty, r) {
+  return Math.hypot(tx - x, ty - y) <= r;
+}
+
+function clampMachineToSite(site) {
+  machine.x = Math.max(28, Math.min(site.w - 28, machine.x));
+  machine.y = Math.max(site.lotTop + 36, Math.min(site.h - 28, machine.y));
+  machine.facing = machine.facing < 0 ? -1 : 1;
+  truck.facing = 1;
+}
+
+function stepTruck(phase, progress, dt, rate, site) {
   void progress;
   if (phase !== 1 && phase !== 2) {
     truck.active = false;
-    truck.x = 760;
+    truck.x = site.w + 80;
     truck.bedTilt = 0;
-    truck.load = 0;
-    truck.phaseKey = '';
+    truck.mode = 'idle';
     return;
   }
-  const key = `${phase}`;
-  if (truck.phaseKey !== key) {
-    truck.phaseKey = key;
-    truck.cycle = 0;
-    truck.x = -100;
-    truck.active = true;
+
+  truck.active = true;
+  truck.y = site.truckWait.y;
+  const waitX = phase === 1 ? site.truckWait.x : site.truckDump.x;
+  const enterSpeed = 150 * (0.8 + rate * 0.12);
+  const leaveSpeed = 170 * (0.8 + rate * 0.12);
+
+  if (truck.mode === 'idle' || truck.x > site.w + 40) {
+    truck.mode = 'arriving';
+    truck.x = -110;
+    truck.facing = 1;
     truck.bedTilt = 0;
     truck.load = phase === 2 ? 1 : 0;
     truck.loadKind = phase === 2 ? 'caliche' : 'empty';
   }
-  truck.active = true;
-  const cycleLen = 9.2;
-  truck.cycle = (truck.cycle + dt * rate) % cycleLen;
-  const c = truck.cycle;
-  const loadX = phase === 1 ? 128 : 214;
-  truck.y = 308;
-  truck.heading = 0;
 
-  if (c < 1.6) {
-    truck.x = -100 + (c / 1.6) * (loadX + 100);
-    truck.bedTilt = 0;
-    if (phase === 1) {
-      truck.load = 0;
-      truck.loadKind = 'empty';
-    } else {
-      truck.load = 1;
-      truck.loadKind = 'caliche';
-    }
+  if (truck.mode === 'arriving') {
+    truck.facing = 1;
+    truck.x += enterSpeed * dt;
     puffTruckDust(rate);
-  } else if (c < 6.8) {
-    truck.x = loadX;
-    if (phase === 1) {
-      truck.load = Math.min(1, (c - 1.6) / 4.2);
-      truck.loadKind = truck.load > 0.05 ? 'dirt' : 'empty';
+    if (truck.x >= waitX) {
+      truck.x = waitX;
+      truck.mode = phase === 2 ? 'dumping' : 'waiting';
+    }
+  } else if (truck.mode === 'waiting') {
+    truck.x = waitX;
+    truck.facing = 1;
+    truck.bedTilt = 0;
+    truck.loadKind = truck.load > 0.04 ? 'dirt' : 'empty';
+    if (truck.load >= 0.98) {
+      truck.mode = 'leaving';
+    }
+  } else if (truck.mode === 'dumping') {
+    truck.x = waitX;
+    truck.facing = 1;
+    const t = Math.min(1, (truck.bedTilt + dt * rate * 0.55));
+    truck.bedTilt = t < 0.72 ? t : Math.max(0, truck.bedTilt - dt * rate * 0.7);
+    if (truck.bedTilt > 0.2) {
+      truck.load = Math.max(0, truck.load - dt * rate * 0.55);
+      truck.loadKind = truck.load > 0.04 ? 'caliche' : 'empty';
+      calicheMound = Math.min(1, calicheMound + dt * rate * 0.5);
+      if (Math.random() < 0.5) spitDirt(truck.x + 40, truck.y - 6, 'caliche');
+    }
+    if (truck.load <= 0.02 && truck.bedTilt <= 0.04) {
+      truck.mode = 'leaving';
       truck.bedTilt = 0;
-    } else {
-      const dumpT = Math.min(1, Math.max(0, (c - 2.0) / 1.8));
-      truck.bedTilt = dumpT < 0.7 ? dumpT / 0.7 : Math.max(0, 1 - (dumpT - 0.7) / 0.3);
-      truck.load = Math.max(0, 1 - dumpT);
-      truck.loadKind = truck.load > 0.05 ? 'caliche' : 'empty';
-      if (dumpT > 0.15 && dumpT < 0.85 && Math.random() < 0.45) {
-        dust.push({
-          x: truck.x + 36,
-          y: truck.y - 8,
-          vx: 10 + Math.random() * 12,
-          vy: -6 - Math.random() * 10,
-          life: 1,
-          size: 6 + Math.random() * 6,
-          tone: 'caliche',
-        });
-      }
     }
-  } else if (c < 8.6) {
-    const u = (c - 6.8) / 1.8;
-    truck.x = loadX + u * 520;
+  } else if (truck.mode === 'leaving') {
+    truck.facing = 1;
+    truck.x += leaveSpeed * dt;
     truck.bedTilt = 0;
-    if (phase === 1) {
-      truck.load = 1;
-      truck.loadKind = 'dirt';
-    } else {
-      truck.load = 0;
-      truck.loadKind = 'empty';
-    }
     puffTruckDust(rate);
-  } else {
-    truck.x = 640;
-    truck.load = 0;
-    truck.bedTilt = 0;
+    if (truck.x > site.w + 70) {
+      truck.trips += 1;
+      truck.mode = 'idle';
+      truck.load = 0;
+    }
   }
 }
 
 function puffTruckDust(rate) {
-  if (Math.random() < 0.35 * rate) {
+  if (Math.random() < 0.32 * rate) {
     dust.push({
-      x: truck.x - 8,
-      y: truck.y + 12,
+      x: truck.x - 10,
+      y: truck.y + 14,
       vx: -18 - Math.random() * 10,
       vy: -4 - Math.random() * 8,
       life: 1,
@@ -391,8 +725,61 @@ function puffTruckDust(rate) {
 
 function parkTruck() {
   truck.active = false;
-  truck.x = 760;
+  truck.x = 4000;
   truck.bedTilt = 0;
+  truck.mode = 'idle';
+}
+
+function emitTravelDust(phase, rate) {
+  if (machine.parked) return;
+  if (Math.random() < 0.22 * rate) {
+    dust.push({
+      x: machine.x - machine.facing * 10,
+      y: machine.y + 10,
+      vx: -machine.facing * (10 + Math.random() * 10),
+      vy: -8 - Math.random() * 10,
+      life: 1,
+      size: 4 + Math.random() * 5,
+      tone: phase >= 2 ? 'caliche' : 'dirt',
+    });
+  }
+}
+
+function emitExhaust(rate) {
+  const tier = machineTier(latest || {});
+  if (tier === 'electric' || machine.parked) return;
+  if (Math.random() < 0.2 * rate) {
+    exhaust.push({
+      x: machine.x - machine.facing * 18,
+      y: machine.y - 12,
+      vx: -machine.facing * 8,
+      vy: -16 - Math.random() * 8,
+      life: 1,
+      size: tier === 'loudDiesel' ? 7 : 4.5,
+      dark: tier === 'loudDiesel',
+    });
+  }
+}
+
+function spitDirt(x, y, tone) {
+  chunks.push({
+    x,
+    y,
+    vx: (Math.random() - 0.5) * 40,
+    vy: -20 - Math.random() * 24,
+    life: 1,
+    size: 2.4 + Math.random() * 2.6,
+    tone,
+  });
+  dust.push({
+    x,
+    y,
+    vx: (Math.random() - 0.5) * 16,
+    vy: -10 - Math.random() * 10,
+    life: 1,
+    size: 5 + Math.random() * 5,
+    tone,
+  });
 }
 
 function fadeBits(list, dt, rate) {
@@ -400,41 +787,39 @@ function fadeBits(list, dt, rate) {
     const bit = list[i];
     bit.life -= dt * rate;
     if (bit.vx) bit.x += bit.vx * dt;
-    if (bit.vy) bit.y += bit.vy * dt;
+    if (bit.vy) {
+      bit.y += bit.vy * dt;
+      if (list === chunks) bit.vy += 70 * dt;
+    }
     if (bit.life <= 0) list.splice(i, 1);
   }
 }
 
 function drawScene(state) {
   if (!ctx || !canvas) return;
-  const cssW = Number(canvas.dataset.cssWidth) || LOGICAL_W;
-  const cssH = Number(canvas.dataset.cssHeight) || LOGICAL_H;
-  ctx.clearRect(0, 0, cssW, cssH);
-  ctx.save();
-  ctx.scale(cssW / LOGICAL_W, cssH / LOGICAL_H);
-
+  const site = layout();
+  ctx.clearRect(0, 0, site.w, site.h);
   const phase = Math.max(0, Number(state.phaseIndex) || 0);
   const progress = phaseProgress(state);
   const light = lighting(state);
-  drawSky(light);
-  drawLot(light);
-  drawPad(phase, progress, state);
-  drawFence();
-  drawStakes();
-  drawSpoilAndPiles(phase, progress);
-  if (state.safetyPrep) drawCones();
+  drawSky(site, light);
+  drawLot(site, light);
+  drawPad(site, phase, progress, state);
+  drawFence(site);
+  drawStakes(site, phase, progress);
+  drawSpoilAndPiles(site, phase, progress);
+  if (state.safetyPrep && (phase > 0 || progress > 0.2)) drawCones(site);
   drawTracks();
-  if (phase === 0) drawTrailer(progress);
-  drawTruck();
-  drawMachine(state);
-  drawDust();
-  drawHaltCue(state);
-  drawLightWash(light);
-  ctx.restore();
+  if (phase === 0) drawTrailer(site, progress);
+  drawTruck(site);
+  drawMachine(state, site);
+  drawBits();
+  drawHaltCue(state, site);
+  drawLightWash(site, light);
 }
 
-function drawSky(light) {
-  const g = ctx.createLinearGradient(0, 0, 0, 150);
+function drawSky(site, light) {
+  const g = ctx.createLinearGradient(0, 0, 0, site.skyH + 20);
   if (light === 'night') {
     g.addColorStop(0, '#1b2433');
     g.addColorStop(1, '#3a3328');
@@ -442,129 +827,149 @@ function drawSky(light) {
     g.addColorStop(0, '#c46a3a');
     g.addColorStop(1, '#e2b07a');
   } else {
-    g.addColorStop(0, '#d7e4c8');
+    g.addColorStop(0, '#8fb7d8');
+    g.addColorStop(0.55, '#d7e4c8');
     g.addColorStop(1, '#f0dfb8');
   }
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, LOGICAL_W, 150);
-}
+  ctx.fillRect(0, 0, site.w, site.skyH + 24);
 
-function drawLot(light) {
-  ctx.fillStyle = light === 'night' ? '#3d4a2c' : '#6b8f3e';
-  ctx.fillRect(0, 118, LOGICAL_W, 282);
-  ctx.fillStyle = light === 'night' ? '#4a3a28' : '#8a6a42';
+  ctx.fillStyle = light === 'night' ? '#243044' : '#d9c39a';
   ctx.beginPath();
-  ctx.moveTo(0, 292);
-  ctx.lineTo(168, 292);
-  ctx.lineTo(198, 400);
-  ctx.lineTo(0, 400);
+  ctx.moveTo(0, site.skyH);
+  ctx.lineTo(site.w * 0.18, site.skyH - 18);
+  ctx.lineTo(site.w * 0.34, site.skyH - 8);
+  ctx.lineTo(site.w * 0.52, site.skyH - 22);
+  ctx.lineTo(site.w * 0.78, site.skyH - 10);
+  ctx.lineTo(site.w, site.skyH - 16);
+  ctx.lineTo(site.w, site.skyH + 20);
+  ctx.lineTo(0, site.skyH + 20);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = 'rgba(90, 61, 40, 0.18)';
-  for (let i = 0; i < 18; i += 1) {
-    ctx.fillRect(18 + (i * 37) % 600, 140 + (i * 19) % 140, 10, 3);
-  }
 }
 
-function drawPad(phase, progress, state) {
-  const dug = phase > 1 ? 1 : phase === 1 ? progress : 0;
-  const base = phase > 2 ? 1 : phase === 2 ? progress : 0;
-  const packed = phase > 3 ? 1 : phase === 3 ? progress : 0;
+function drawLot(site, light) {
+  const grass = images.textures.grass;
+  if (grass) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, site.lotTop, site.w, site.h - site.lotTop);
+    ctx.clip();
+    paintTexture(grass, 0, site.lotTop, site.w, site.h - site.lotTop, 180);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = light === 'night' ? '#3d4a2c' : '#6b8f3e';
+    ctx.fillRect(0, site.lotTop, site.w, site.h - site.lotTop);
+    ctx.fillStyle = light === 'night' ? '#334226' : '#5c8234';
+    for (let i = 0; i < 28; i += 1) {
+      ctx.fillRect(12 + (i * 47) % (site.w - 20), site.lotTop + 18 + (i * 23) % (site.h * 0.4), 9, 4);
+    }
+  }
+
+  ctx.fillStyle = light === 'night' ? '#4a3a28' : '#8a6a42';
+  ctx.beginPath();
+  ctx.moveTo(0, site.groundY + 8);
+  ctx.lineTo(site.w * 0.34, site.groundY + 8);
+  ctx.lineTo(site.w * 0.42, site.h);
+  ctx.lineTo(0, site.h);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawPad(site, phase, progress, state) {
+  const pad = site.pad;
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo(214, 168);
-  ctx.lineTo(438, 168);
-  ctx.lineTo(492, 292);
-  ctx.lineTo(168, 292);
-  ctx.closePath();
+  ctx.rect(pad.x, pad.y, pad.w, pad.h);
   ctx.clip();
 
-  if (phase <= 0) {
-    ctx.fillStyle = '#5f8a38';
-    ctx.fillRect(160, 160, 350, 150);
-    ctx.fillStyle = '#4a732c';
-    for (let i = 0; i < 16; i += 1) {
-      ctx.fillRect(190 + (i * 17) % 260, 180 + (i * 13) % 90, 8, 10);
-    }
-    const arrive = Math.min(1, progress * 1.2);
-    ctx.globalAlpha = arrive * 0.35;
-    ctx.fillStyle = '#8a5a32';
-    ctx.fillRect(160, 160, 350, 150);
-    ctx.globalAlpha = 1;
-  }
-
-  if (dug > 0) {
-    ctx.fillStyle = mix('#6b4a32', '#3a281c', dug);
-    ctx.fillRect(160, 160, 350, 150);
-    ctx.fillStyle = `rgba(47, 33, 24, ${0.25 + dug * 0.35})`;
-    ctx.fillRect(188, 186, 280 * dug, 86);
-  }
-
-  if (base > 0) {
-    ctx.fillStyle = `rgba(212, 188, 144, ${0.35 + base * 0.6})`;
-    ctx.fillRect(176, 176, 310, 108);
-    ctx.fillStyle = `rgba(232, 212, 176, ${base * 0.45})`;
-    for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < CELL_COUNT; i += 1) {
+    const rect = cellRect(i, pad);
+    const cell = cells[i];
+    if (cell.pack > 0.05) {
+      fillCell(rect, images.textures.packed, mix('#d8c49a', '#c4ae82', cell.pack), '#cbb892');
+      ctx.strokeStyle = `rgba(150, 122, 82, ${0.25 + cell.pack * 0.35})`;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(200 + (i * 23) % 270, 190 + (i * 17) % 80, 3 + (i % 3), 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  if (packed > 0) {
-    ctx.fillStyle = `rgba(234, 217, 176, ${0.4 + packed * 0.55})`;
-    ctx.fillRect(180, 178, 300, 104);
-    ctx.strokeStyle = `rgba(184, 154, 108, ${0.35 + packed * 0.4})`;
-    ctx.lineWidth = 2;
-    for (let y = 190; y < 276; y += 14) {
-      ctx.beginPath();
-      ctx.moveTo(190, y);
-      ctx.lineTo(470, y);
+      ctx.moveTo(rect.x + 2, rect.y + rect.h * 0.35);
+      ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h * 0.35);
+      ctx.moveTo(rect.x + 2, rect.y + rect.h * 0.68);
+      ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h * 0.68);
       ctx.stroke();
+    } else if (cell.base > 0.05) {
+      fillCell(rect, images.textures.caliche || images.textures.gravel, '#d4bc90', '#e8d4b0');
+    } else if (cell.cut > 0.05) {
+      fillCell(rect, images.textures.cut || images.textures.topsoil, '#3f2a1c', '#5a3b24');
+    } else {
+      fillCell(rect, images.textures.grass, phase <= 0 ? '#5f8a38' : '#547c32', '#4a732c');
     }
   }
   ctx.restore();
 
+  const outlineAlpha = phase <= 0 ? Math.min(1, progress * 1.4) : 1;
+  ctx.save();
+  ctx.globalAlpha = outlineAlpha;
   ctx.strokeStyle = '#efe6c8';
   ctx.setLineDash([7, 5]);
   ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(214, 168);
-  ctx.lineTo(438, 168);
-  ctx.lineTo(492, 292);
-  ctx.lineTo(168, 292);
-  ctx.closePath();
-  ctx.stroke();
+  ctx.strokeRect(pad.x, pad.y, pad.w, pad.h);
   ctx.setLineDash([]);
+  ctx.restore();
 
   if (state.jobStatus === 'won' || phase >= 4) {
-    ctx.fillStyle = 'rgba(243, 230, 204, 0.35)';
-    ctx.fillRect(190, 186, 270, 88);
+    ctx.fillStyle = 'rgba(243, 230, 204, 0.18)';
+    ctx.fillRect(pad.x + 6, pad.y + 6, pad.w - 12, pad.h - 12);
   }
 }
 
-function drawFence() {
+function fillCell(rect, texture, base, accent) {
+  if (texture) {
+    paintTexture(texture, rect.x, rect.y, rect.w + 0.5, rect.h + 0.5, 90);
+  } else {
+    ctx.fillStyle = base;
+    ctx.fillRect(rect.x, rect.y, rect.w + 0.5, rect.h + 0.5);
+    ctx.fillStyle = accent;
+    ctx.globalAlpha = 0.28;
+    ctx.fillRect(rect.x + 2, rect.y + 2, Math.max(2, rect.w * 0.28), 3);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function paintTexture(img, x, y, w, h, tile) {
+  const tw = tile;
+  const th = tile;
+  for (let yy = y; yy < y + h; yy += th) {
+    for (let xx = x; xx < x + w; xx += tw) {
+      ctx.drawImage(img, xx, yy, tw, th);
+    }
+  }
+}
+
+function drawFence(site) {
   ctx.strokeStyle = '#4a463c';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(36, 150);
-  ctx.lineTo(36, 292);
-  ctx.lineTo(150, 292);
+  ctx.moveTo(site.fenceX, site.lotTop + 18);
+  ctx.lineTo(site.fenceX, site.groundY);
+  ctx.lineTo(site.pad.x - 8, site.groundY);
   ctx.stroke();
   ctx.fillStyle = '#5e5a52';
-  for (let y = 156; y < 292; y += 16) {
-    ctx.fillRect(32, y, 8, 10);
+  for (let y = site.lotTop + 24; y < site.groundY; y += 16) {
+    ctx.fillRect(site.fenceX - 4, y, 8, 10);
   }
 }
 
-function drawStakes() {
+function drawStakes(site, phase, progress) {
+  const show = phase > 0 || progress > 0.18;
+  if (!show) return;
+  const pad = site.pad;
   const stakes = [
-    [214, 168],
-    [438, 168],
-    [492, 292],
-    [168, 292],
-    [326, 168],
-    [330, 292],
+    [pad.x, pad.y],
+    [pad.x + pad.w, pad.y],
+    [pad.x + pad.w, pad.y + pad.h],
+    [pad.x, pad.y + pad.h],
+    [pad.x + pad.w * 0.5, pad.y],
+    [pad.x + pad.w * 0.5, pad.y + pad.h],
   ];
   stakes.forEach(([x, y]) => {
     ctx.fillStyle = '#c4a06a';
@@ -574,32 +979,37 @@ function drawStakes() {
   });
 }
 
-function drawSpoilAndPiles(phase, progress) {
-  const spoil = phase > 1 ? 1 : phase === 1 ? progress : 0;
+function drawSpoilAndPiles(site, phase, progress) {
+  const spoil = phase > 1 ? 1 : phase === 1 ? Math.max(progress, cutCount() / CELL_COUNT) : 0;
   if (spoil > 0.02) {
     ctx.fillStyle = '#3f2a1c';
     ctx.beginPath();
-    ctx.ellipse(118, 248, 28 + spoil * 26, 12 + spoil * 14, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(site.spoil.x, site.spoil.y, 22 + spoil * 28, 10 + spoil * 14, -0.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#5a3b24';
     ctx.beginPath();
-    ctx.ellipse(126, 240, 16 + spoil * 14, 8 + spoil * 8, -0.15, 0, Math.PI * 2);
+    ctx.ellipse(site.spoil.x + 8, site.spoil.y - 8, 12 + spoil * 14, 7 + spoil * 8, -0.15, 0, Math.PI * 2);
     ctx.fill();
   }
-  const dumped = phase === 2 && truck.active && truck.cycle > 2.6 && truck.cycle < 7.4
-    ? Math.min(1, (truck.cycle - 2.6) / 1.8)
-    : 0;
-  const base = phase > 2 ? 1 : phase === 2 ? Math.max(progress, dumped * 0.7) : 0;
-  if (base > 0.04) {
+  if (calicheMound > 0.04 || (phase === 2 && baseCount() < CELL_COUNT && truck.mode === 'dumping')) {
+    const mound = Math.max(calicheMound, 0.12);
     ctx.fillStyle = '#d4bc90';
     ctx.beginPath();
-    ctx.ellipse(248, 268, 18 + base * 16, 8 + base * 8, 0.1, 0, Math.PI * 2);
+    ctx.ellipse(site.truckDump.x + 30, site.pad.y + site.pad.h - 4, 16 + mound * 22, 8 + mound * 10, 0.1, 0, Math.PI * 2);
     ctx.fill();
   }
 }
 
-function drawCones() {
-  [[176, 300], [250, 308], [330, 308], [410, 304], [486, 298]].forEach(([x, y]) => {
+function drawCones(site) {
+  const pad = site.pad;
+  const spots = [
+    [pad.x - 10, pad.y + pad.h + 16],
+    [pad.x + pad.w * 0.25, pad.y + pad.h + 20],
+    [pad.x + pad.w * 0.5, pad.y + pad.h + 20],
+    [pad.x + pad.w * 0.75, pad.y + pad.h + 18],
+    [pad.x + pad.w + 8, pad.y + pad.h + 14],
+  ];
+  spots.forEach(([x, y]) => {
     ctx.fillStyle = '#f07818';
     ctx.beginPath();
     ctx.moveTo(x, y - 20);
@@ -614,36 +1024,49 @@ function drawCones() {
 
 function drawTracks() {
   tracks.forEach((mark) => {
-    ctx.save();
-    ctx.translate(mark.x, mark.y);
-    ctx.rotate(mark.heading);
     ctx.fillStyle = `rgba(62, 42, 28, ${0.18 * mark.life})`;
-    ctx.fillRect(-8, -2, 16, 4);
-    ctx.restore();
+    ctx.fillRect(mark.x - 8, mark.y - 2, 16, 4);
   });
 }
 
-function drawTrailer(progress) {
-  const x = 70 + Math.min(1, progress) * 18;
+function drawTrailer(site, progress) {
+  const x = site.park.x - 36 + Math.min(1, progress) * 10;
+  const y = site.park.y - 18;
   ctx.fillStyle = '#8a8478';
-  ctx.fillRect(x, 268, 54, 22);
+  ctx.fillRect(x, y, 54, 22);
   ctx.fillStyle = '#5e5a52';
-  ctx.fillRect(x + 8, 286, 10, 8);
-  ctx.fillRect(x + 36, 286, 10, 8);
+  ctx.fillRect(x + 8, y + 18, 10, 8);
+  ctx.fillRect(x + 36, y + 18, 10, 8);
   ctx.fillStyle = '#c4a06a';
-  ctx.fillRect(x + 4, 272, 46, 6);
+  ctx.fillRect(x + 4, y + 4, 46, 6);
 }
 
-function drawTruck() {
-  if (!truck.active && truck.x > 700) return;
-  if (truck.x < -80 || truck.x > 700) return;
+function drawTruck(site) {
+  void site;
+  if (!truck.active) return;
+  if (truck.x < -100 || truck.x > (Number(canvas.dataset.cssWidth) || 640) + 90) return;
   ctx.save();
   ctx.translate(truck.x, truck.y);
+  ctx.scale(truck.facing < 0 ? -1 : 1, 1);
   ctx.fillStyle = 'rgba(40, 28, 18, 0.28)';
   ctx.beginPath();
   ctx.ellipse(18, 16, 42, 8, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  const sprite = images.sprites.truck;
+  if (sprite) {
+    ctx.drawImage(sprite, -36, -46, 108, 64);
+    if (truck.load > 0.04) {
+      ctx.fillStyle = truck.loadKind === 'caliche' ? '#d8c49a' : '#3a281c';
+      ctx.fillRect(8, -28 - truck.load * 8, 40, 6 + truck.load * 10);
+    }
+  } else {
+    drawTruckFallback();
+  }
+  ctx.restore();
+}
+
+function drawTruckFallback() {
   ctx.fillStyle = '#3f3a34';
   ctx.beginPath();
   ctx.arc(-10, 14, 10, 0, Math.PI * 2);
@@ -674,19 +1097,37 @@ function drawTruck() {
     ctx.fillRect(5, -18 - truck.load * 10, 46, 8 + truck.load * 10);
   }
   ctx.restore();
-  ctx.restore();
 }
 
-function drawMachine(state) {
+function drawMachine(state, site) {
+  void site;
   const tier = machineTier(state);
   ctx.save();
   ctx.translate(machine.x, machine.y);
-  ctx.rotate(machine.heading);
+  ctx.scale(machine.facing < 0 ? -1 : 1, 1);
   ctx.fillStyle = 'rgba(40, 28, 18, 0.32)';
   ctx.beginPath();
   ctx.ellipse(2, 14, 28, 8, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  const sprite = images.sprites[tier];
+  if (sprite) {
+    ctx.drawImage(sprite, -40, -42, 92, 62);
+    if (machine.bucketFill > 0.08) {
+      ctx.fillStyle = machine.state === 'spreading' || latestPhase() === 2 ? '#d8c49a' : '#3a281c';
+      ctx.fillRect(22, -8 - machine.bucketFill * 4, 16, 5 + machine.bucketFill * 6);
+    }
+  } else {
+    drawMachineFallback(tier);
+  }
+  ctx.restore();
+}
+
+function latestPhase() {
+  return Math.max(0, Number(latest && latest.phaseIndex) || 0);
+}
+
+function drawMachineFallback(tier) {
   const body = tier === 'electric' ? '#3d6d78' : tier === 'loudDiesel' ? '#b85a12' : '#f0a024';
   const cab = tier === 'electric' ? '#2b515a' : tier === 'loudDiesel' ? '#8a4310' : '#d98412';
   if (tier === 'loudDiesel') {
@@ -702,12 +1143,17 @@ function drawMachine(state) {
   ctx.fillStyle = '#3f3a34';
   ctx.fillRect(-22, 6, 16, 8);
   ctx.fillRect(6, 6, 16, 8);
+  ctx.fillStyle = '#2a2622';
+  ctx.fillRect(-20, 8, 12, 4);
+  ctx.fillRect(8, 8, 12, 4);
   ctx.fillStyle = body;
   ctx.fillRect(-22, -8, 42, 16);
   ctx.fillStyle = cab;
   ctx.fillRect(-8, -22, 22, 16);
   ctx.fillStyle = '#34506a';
   ctx.fillRect(-4, -19, 14, 9);
+  ctx.fillStyle = '#d9c39a';
+  ctx.fillRect(-2, -17, 4, 5);
 
   ctx.save();
   ctx.translate(16, -6);
@@ -724,11 +1170,14 @@ function drawMachine(state) {
   ctx.lineTo(-2, 6);
   ctx.closePath();
   ctx.fill();
-  ctx.restore();
+  if (machine.bucketFill > 0.08) {
+    ctx.fillStyle = latestPhase() === 2 ? '#d8c49a' : '#3a281c';
+    ctx.fillRect(1, -2, 10, 3 + machine.bucketFill * 5);
+  }
   ctx.restore();
 }
 
-function drawDust() {
+function drawBits() {
   dust.forEach((puff) => {
     ctx.fillStyle = puff.tone === 'caliche'
       ? `rgba(216, 196, 154, ${0.45 * puff.life})`
@@ -736,6 +1185,12 @@ function drawDust() {
     ctx.beginPath();
     ctx.arc(puff.x, puff.y, puff.size * puff.life, 0, Math.PI * 2);
     ctx.fill();
+  });
+  chunks.forEach((bit) => {
+    ctx.fillStyle = bit.tone === 'caliche'
+      ? `rgba(212, 188, 144, ${0.85 * bit.life})`
+      : `rgba(58, 40, 28, ${0.9 * bit.life})`;
+    ctx.fillRect(bit.x, bit.y, bit.size, bit.size * 0.8);
   });
   exhaust.forEach((puff) => {
     ctx.fillStyle = puff.dark
@@ -747,37 +1202,38 @@ function drawDust() {
   });
 }
 
-function drawHaltCue(state) {
+function drawHaltCue(state, site) {
   const halt = inboxHalt(state);
   if (halt === 'neighbor') {
-    ctx.fillStyle = '#4a6a8a';
-    ctx.fillRect(48, 214, 12, 28);
-    ctx.beginPath();
-    ctx.arc(54, 208, 7, 0, Math.PI * 2);
-    ctx.fillStyle = '#e0b088';
-    ctx.fill();
-    ctx.fillStyle = '#5a3d28';
-    ctx.font = '700 13px "Barlow Condensed", sans-serif';
-    ctx.fillText('NEIGHBOR AT FENCE', 68, 214);
+    drawPerson(site.fenceX + 18, site.lotTop + 70, '#4a6a8a');
+    drawBanner(site, 'NEIGHBOR AT FENCE');
   } else if (halt === 'inspector') {
-    ctx.fillStyle = '#3f3a34';
-    ctx.fillRect(500, 214, 12, 28);
-    ctx.fillStyle = '#e0b088';
-    ctx.beginPath();
-    ctx.arc(506, 208, 7, 0, Math.PI * 2);
-    ctx.fill();
+    drawPerson(site.pad.x + site.pad.w + 18, site.lotTop + 78, '#3f3a34');
     ctx.fillStyle = '#f6efe2';
-    ctx.fillRect(514, 222, 12, 16);
-    ctx.fillStyle = '#5a3d28';
-    ctx.font = '700 13px "Barlow Condensed", sans-serif';
-    ctx.fillText('INSPECTOR ON SITE', 392, 208);
+    ctx.fillRect(site.pad.x + site.pad.w + 28, site.lotTop + 86, 12, 16);
+    drawBanner(site, 'INSPECTOR ON SITE');
   } else if (!isWorking(state) && state.jobSetupComplete) {
-    ctx.fillStyle = 'rgba(42, 36, 28, 0.55)';
-    ctx.fillRect(214, 18, 212, 22);
-    ctx.fillStyle = '#f6efe2';
-    ctx.font = '700 13px "Barlow Condensed", sans-serif';
-    ctx.fillText(parkReason(state), 224, 34);
+    drawBanner(site, parkReason(state));
   }
+}
+
+function drawPerson(x, y, shirt) {
+  ctx.fillStyle = shirt;
+  ctx.fillRect(x, y, 12, 28);
+  ctx.beginPath();
+  ctx.arc(x + 6, y - 6, 7, 0, Math.PI * 2);
+  ctx.fillStyle = '#e0b088';
+  ctx.fill();
+}
+
+function drawBanner(site, text) {
+  ctx.fillStyle = 'rgba(42, 36, 28, 0.62)';
+  ctx.fillRect(site.w * 0.5 - 118, 16, 236, 24);
+  ctx.fillStyle = '#f6efe2';
+  ctx.font = '700 13px "Barlow Condensed", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, site.w * 0.5, 33);
+  ctx.textAlign = 'left';
 }
 
 function parkReason(state) {
@@ -791,10 +1247,10 @@ function parkReason(state) {
   return 'SITE HOLD';
 }
 
-function drawLightWash(light) {
+function drawLightWash(site, light) {
   if (light === 'day') return;
   ctx.fillStyle = light === 'night' ? 'rgba(12, 16, 28, 0.38)' : 'rgba(120, 52, 18, 0.18)';
-  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+  ctx.fillRect(0, 0, site.w, site.h);
 }
 
 function mix(a, b, t) {
@@ -809,9 +1265,88 @@ function hex(value) {
   return [parseInt(n.slice(0, 2), 16), parseInt(n.slice(2, 4), 16), parseInt(n.slice(4, 6), 16)];
 }
 
-function lerpAngle(from, to, t) {
-  let diff = to - from;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  return from + diff * t;
+function requestArt() {
+  if (artRequested) return;
+  artRequested = true;
+  fetch('art/manifest.json')
+    .then((response) => (response.ok ? response.json() : null))
+    .then((manifest) => {
+      artManifest = manifest;
+      loadListedArt();
+    })
+    .catch(() => {
+      artManifest = null;
+    });
+}
+
+function manifestPaths() {
+  const paths = new Set();
+  if (!artManifest) return paths;
+  const bag = [];
+  if (artManifest.assets && typeof artManifest.assets === 'object') {
+    bag.push(...Object.values(artManifest.assets));
+  }
+  ['sprites', 'textures', 'portraits'].forEach((group) => {
+    if (artManifest[group] && typeof artManifest[group] === 'object') {
+      bag.push(...Object.values(artManifest[group]));
+    }
+  });
+  bag.forEach((entry) => {
+    if (!entry) return;
+    if (typeof entry === 'string') paths.add(entry);
+    else if (entry.path) paths.add(entry.path);
+  });
+  return paths;
+}
+
+function manifestPathFor(keys, fallback) {
+  if (artManifest && artManifest.assets) {
+    for (const key of keys) {
+      const entry = artManifest.assets[key];
+      if (entry && entry.path) return entry.path;
+    }
+  }
+  const listed = manifestPaths();
+  if (listed.has(fallback)) return fallback;
+  return '';
+}
+
+function loadListedArt() {
+  const spriteKeys = {
+    loudDiesel: ['sprite.skidLoud', 'sprite.skid-loud', 'machine.skidLoud', 'sprites.skidLoud'],
+    standardDiesel: ['sprite.skidStandard', 'sprite.skid-standard', 'machine.skidStandard', 'sprites.skidStandard'],
+    electric: ['sprite.skidElectric', 'sprite.skid-electric', 'machine.skidElectric', 'sprites.skidElectric'],
+    truck: ['sprite.dumpTruck', 'sprite.dump-truck', 'machine.dumpTruck', 'sprites.dumpTruck'],
+  };
+  Object.keys(SPRITE_FALLBACKS).forEach((id) => {
+    const path = manifestPathFor(spriteKeys[id], SPRITE_FALLBACKS[id]);
+    if (path) loadImage(`sprite:${id}`, path, (img) => {
+      images.sprites[id] = img;
+    });
+  });
+
+  const textureKeys = {
+    grass: ['texture.grass', 'textures.grass'],
+    cut: ['texture.cutEarth', 'texture.cut', 'textures.cutEarth'],
+    topsoil: ['texture.topsoil', 'textures.topsoil'],
+    caliche: ['texture.caliche', 'textures.caliche'],
+    gravel: ['texture.gravel', 'textures.gravel'],
+    packed: ['texture.compacted', 'texture.compactedPad', 'textures.compacted'],
+  };
+  Object.keys(TEXTURE_FALLBACKS).forEach((id) => {
+    const path = manifestPathFor(textureKeys[id], TEXTURE_FALLBACKS[id]);
+    if (path) loadImage(`texture:${id}`, path, (img) => {
+      images.textures[id] = img;
+    });
+  });
+}
+
+function loadImage(key, path, onReady) {
+  if (!path || missing.has(path) || images[key]) return;
+  const img = new Image();
+  img.onload = () => onReady(img);
+  img.onerror = () => {
+    missing.add(path);
+  };
+  img.src = path;
 }

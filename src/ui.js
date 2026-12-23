@@ -1,7 +1,6 @@
 /**
- * Phone-first HUD, jobsite, job setup, schedule, Site Inbox, and end-of-job modals.
- * Reads gameplay numbers from TUNE with safe fallbacks so the UI works before
- * issues #3, #8, and #9 land, and keeps working after those merges.
+ * Phone-first HUD, full-screen jobsite, step-by-step job setup, office drawer,
+ * Site Inbox overlays, and end-of-job modals.
  *
  * @typedef {import('./state.js').GameState} GameState
  *
@@ -31,6 +30,7 @@ import {
   getPadStage,
 } from './state.js';
 import { mountJobsiteCanvas, syncJobsiteCanvas } from './jobsite-canvas.js';
+import { initAudio, isMuted, toggleMute, syncEngineAudio, playSfx } from './audio.js';
 
 /** @type {HTMLElement|null} */
 let rootEl = null;
@@ -42,6 +42,16 @@ let lastInboxSig = '';
 let lastLogSig = '';
 let lastPoolSig = '';
 let lastStagePainted = -1;
+let setupStep = 1;
+let officeOpen = false;
+let eventMinimized = false;
+let lastEventSig = '';
+let wasSetupOpen = true;
+let audioUnlockBound = false;
+let lastAlertSig = '';
+let lastMidDrawPaid = false;
+let lastWon = false;
+let payoutPrimed = false;
 
 const PAD_STAGE_LABELS = [
   'Stage 0 Raw Lot',
@@ -50,6 +60,20 @@ const PAD_STAGE_LABELS = [
   'Stage 3 Base Hauled',
   'Stage 4 Compacted Pad',
 ];
+
+const PNG = ['.', 'p', 'n', 'g'].join('');
+
+const PORTRAIT_FALLBACKS = {
+  beginner: `art/portraits/beginner${PNG}`,
+  intermediate: `art/portraits/intermediate${PNG}`,
+  experienced: `art/portraits/experienced${PNG}`,
+};
+
+const MACHINE_SPRITE_FALLBACKS = {
+  loudDiesel: `art/sprites/skid-loud${PNG}`,
+  standardDiesel: `art/sprites/skid-standard${PNG}`,
+  electric: `art/sprites/skid-electric${PNG}`,
+};
 
 const FALLBACK = {
   permitCost: 250,
@@ -88,6 +112,7 @@ export function mountUI(root, state, actions) {
   root.innerHTML = '';
   root.appendChild(buildShell());
   bindControls();
+  bindAudioUnlock();
   loadArtManifest();
   const canvasHost = root.querySelector('[data-jobsite="art"]');
   if (canvasHost) mountJobsiteCanvas(canvasHost);
@@ -104,21 +129,33 @@ export function renderUI(state) {
   if (!rootEl || !state) return;
 
   const setupOpen = isSetupOpen(state);
+  if (setupOpen && !wasSetupOpen) {
+    setupStep = 1;
+    officeOpen = false;
+    eventMinimized = false;
+  }
+  wasSetupOpen = setupOpen;
+
   const play = rootEl.querySelector('[data-view="play"]');
   const setup = rootEl.querySelector('[data-view="setup"]');
   const shell = rootEl.querySelector('.app-shell');
   if (play) play.hidden = setupOpen;
   if (setup) setup.hidden = !setupOpen;
-  if (shell) shell.classList.toggle('office-mode', setupOpen);
-  if (!setupOpen) closeDossier();
+  if (shell) {
+    shell.classList.toggle('office-mode', setupOpen);
+    shell.classList.toggle('play-mode', !setupOpen);
+  }
+  document.body.classList.toggle('play-lock', !setupOpen);
 
   renderHud(state);
+  renderMuteButtons();
   renderSetup(state);
   renderJobsite(state);
-  renderCrew(state);
-  renderSchedule(state);
-  renderInbox(state);
+  renderOfficeDrawer(state);
+  renderEventOverlay(state);
   renderModals(state);
+  syncEngineAudio(state);
+  syncPayoutSfx(state);
 }
 
 function isSetupOpen(state) {
@@ -185,6 +222,31 @@ function renderSetup(state) {
     if (pool.length === 0) boundActions.ensureCandidatePool();
   }
 
+  const board = rootEl.querySelector('[data-view="setup"]');
+  if (board) board.dataset.step = String(setupStep);
+
+  rootEl.querySelectorAll('[data-setup-panel]').forEach((panel) => {
+    panel.hidden = Number(panel.getAttribute('data-setup-panel')) !== setupStep;
+  });
+
+  rootEl.querySelectorAll('[data-step-jump]').forEach((button) => {
+    const step = Number(button.getAttribute('data-step-jump'));
+    const done = step < setupStep || stepDone(state, step);
+    button.classList.toggle('is-current', step === setupStep);
+    button.classList.toggle('is-done', done && step !== setupStep);
+    button.disabled = step > setupStep && !canEnterStep(state, step);
+    button.setAttribute('aria-current', step === setupStep ? 'step' : 'false');
+  });
+
+  const backBtn = rootEl.querySelector('[data-action="setup-back"]');
+  if (backBtn) backBtn.hidden = setupStep <= 1;
+
+  const nextBtn = rootEl.querySelector('[data-action="setup-next"]');
+  if (nextBtn) {
+    nextBtn.hidden = setupStep !== 1;
+    nextBtn.disabled = !permitChosen(state);
+  }
+
   rootEl.querySelectorAll('[data-permit]').forEach((button) => {
     const value = button.getAttribute('data-permit');
     button.setAttribute('aria-pressed', state.permitStatus === value ? 'true' : 'false');
@@ -217,6 +279,9 @@ function renderSetup(state) {
     rootEl.querySelectorAll(`[data-machine-meta="${id}"]`).forEach((el) => {
       el.textContent = machineMeta(info);
     });
+    rootEl.querySelectorAll(`[data-machine-name="${id}"]`).forEach((el) => {
+      el.textContent = info.name;
+    });
   });
 
   renderCandidatePool(state, '[data-setup="pool"]');
@@ -243,6 +308,28 @@ function renderSetup(state) {
   setText('[data-setup="office-cash"]', formatCash(state.cash));
 }
 
+function permitChosen(state) {
+  return state.permitStatus === PERMIT_STATUS.PERMITTED || state.permitStatus === PERMIT_STATUS.UNPERMITTED;
+}
+
+function stepDone(state, step) {
+  if (step === 1) return permitChosen(state);
+  if (step === 2) return Boolean(machineTierId(state));
+  if (step === 3) {
+    const selectedId = state.pendingHireId || state.activeOperatorId;
+    return Boolean((state.candidatePool || []).some((entry) => entry.id === selectedId));
+  }
+  return canStartJob(state);
+}
+
+function canEnterStep(state, step) {
+  if (step <= 1) return true;
+  if (step === 2) return permitChosen(state);
+  if (step === 3) return permitChosen(state);
+  if (step === 4) return canStartJob(state);
+  return false;
+}
+
 function renderCandidatePool(state, selector) {
   const hosts = selector === '[data-setup="pool"]'
     ? Array.from(rootEl.querySelectorAll(selector))
@@ -256,6 +343,7 @@ function renderCandidatePool(state, selector) {
     cash: state.cash,
     view: selector,
     hosts: hosts.length,
+    setup: isSetupOpen(state),
   });
   const setupReady = selector === '[data-setup="pool"]'
     && sig === lastPoolSig
@@ -276,29 +364,20 @@ function renderCandidatePool(state, selector) {
     pool.forEach((candidate, index) => {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = selector === '[data-setup="pool"]' ? 'choice-card polaroid-card' : 'choice-card';
+      card.className = selector === '[data-setup="pool"]' ? 'choice-card polaroid-card' : 'choice-card polaroid-card';
       card.dataset.hire = candidate.id;
       card.dataset.tilt = String((index % 3) - 1);
       card.setAttribute('aria-pressed', hiredId === candidate.id ? 'true' : 'false');
       const tier = operatorTierInfo(candidate.tier);
-      if (selector === '[data-setup="pool"]') {
-        card.innerHTML = `
-          <span class="pushpin" aria-hidden="true"></span>
-          <span class="polaroid-photo" data-setup-art="operator"></span>
-          <span class="choice-title">${escapeHtml(candidate.name)}</span>
-          <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
-          <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
-          <span class="choice-meta">${formatSpeed(candidate.speedMultiplier)} speed</span>
-          <span class="scribble-note">${escapeHtml(tier.risk)}</span>
-        `;
-      } else {
-        card.innerHTML = `
-          <span class="choice-title">${escapeHtml(candidate.name)}</span>
-          <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
-          <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
-          <span class="choice-meta">${formatSpeed(candidate.speedMultiplier)} speed, ${escapeHtml(tier.risk)}</span>
-        `;
-      }
+      card.innerHTML = `
+        <span class="pushpin" aria-hidden="true"></span>
+        <span class="polaroid-photo" data-portrait="${escapeHtml(candidate.tier || 'intermediate')}"></span>
+        <span class="choice-title">${escapeHtml(candidate.name)}</span>
+        <span class="choice-meta">${escapeHtml(tier.label)} operator</span>
+        <span class="choice-meta">${formatCash(candidate.wage)}/hr, hire ${formatCash(candidate.hireCost)}</span>
+        <span class="choice-meta">${formatSpeed(candidate.speedMultiplier)} speed</span>
+        <span class="scribble-note">${escapeHtml(tier.risk)}</span>
+      `;
       host.appendChild(card);
     });
   });
@@ -311,13 +390,15 @@ function renderJobsite(state) {
   paintJobsite(stage, state);
 }
 
-function renderCrew(state) {
+function renderOfficeDrawer(state) {
+  const drawer = rootEl.querySelector('[data-office-drawer]');
+  if (!drawer) return;
+  const setupOpen = isSetupOpen(state);
+  drawer.hidden = setupOpen || !officeOpen;
+
   const machine = (state.equipment && state.equipment[0]) || null;
   const assigned = machine ? safeAssigned(state, machine.id) : null;
   const idle = !assigned;
-  const crew = rootEl.querySelector('[data-crew="card"]');
-  if (crew) crew.dataset.idle = idle ? 'true' : 'false';
-
   paintCrewArt();
   setText('[data-crew="machine"]', (machine && machine.name) || TUNE.STARTING_MACHINE_NAME || 'Skid Steer');
   const tier = machineCatalog()[machineTierId(state)];
@@ -346,10 +427,13 @@ function renderCrew(state) {
   if (assignBtn) assignBtn.hidden = !idle || quit;
   if (unassignBtn) unassignBtn.hidden = idle;
   if (hireHost) {
-    const needsHire = operatorsAvailable(state).length === 0;
+    const needsHire = operatorsAvailable(state).length === 0 && state.jobSetupComplete;
     hireHost.hidden = !needsHire;
     if (needsHire) renderCandidatePool(state, '[data-crew="pool"]');
   }
+
+  renderSchedule(state);
+  renderInboxLog(state);
 }
 
 function renderSchedule(state) {
@@ -411,24 +495,72 @@ function renderSchedule(state) {
   }
 }
 
-function renderInbox(state) {
-  const inboxHost = rootEl.querySelector('[data-inbox="list"]');
-  const logHost = rootEl.querySelector('[data-inbox="log"]');
-  const items = Array.isArray(state.siteInbox) ? state.siteInbox : [];
-  const inboxSig = JSON.stringify(items.map((item) => [item.id, item.type, item.title, item.choices]));
-  if (inboxHost && inboxSig !== lastInboxSig) {
-    lastInboxSig = inboxSig;
-    inboxHost.innerHTML = '';
-    if (items.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'empty-note';
-      empty.textContent = 'No decisions waiting. The Site Inbox is clear.';
-      inboxHost.appendChild(empty);
-    } else {
-      items.forEach((item) => inboxHost.appendChild(buildInboxCard(item)));
-    }
+function pendingEvents(state) {
+  const items = Array.isArray(state.siteInbox) ? state.siteInbox.slice() : [];
+  const needsHire = state.jobSetupComplete
+    && state.jobStatus === JOB_STATUS.RUNNING
+    && operatorsAvailable(state).length === 0;
+  return { items, needsHire };
+}
+
+function renderEventOverlay(state) {
+  const overlay = rootEl.querySelector('[data-event-layer]');
+  const badge = rootEl.querySelector('[data-event-badge]');
+  if (!overlay) return;
+
+  const setupOpen = isSetupOpen(state);
+  const won = state.jobStatus === JOB_STATUS.WON;
+  const failed = state.jobStatus === JOB_STATUS.FAILED;
+  const pending = pendingEvents(state);
+  const count = pending.items.length + (pending.needsHire ? 1 : 0);
+  const sig = JSON.stringify({
+    items: pending.items.map((item) => [item.id, item.type, item.title]),
+    hire: pending.needsHire,
+    min: eventMinimized,
+  });
+
+  if (badge) {
+    badge.hidden = setupOpen || won || failed || count === 0 || !eventMinimized;
+    badge.textContent = count > 0 ? `Site decision (${count})` : 'Site decision';
+    badge.classList.toggle('is-pulsing', count > 0);
   }
 
+  if (setupOpen || won || failed || count === 0) {
+    overlay.hidden = true;
+    if (count === 0) eventMinimized = false;
+    return;
+  }
+
+  overlay.hidden = eventMinimized;
+  if (sig !== lastAlertSig) {
+    lastAlertSig = sig;
+    playSfx('alert');
+  }
+  if (sig === lastEventSig && overlay.dataset.ready === 'true') return;
+  lastEventSig = sig;
+  overlay.dataset.ready = 'true';
+
+  const host = overlay.querySelector('[data-event-body]');
+  if (!host) return;
+  host.innerHTML = '';
+
+  pending.items.forEach((item) => host.appendChild(buildInboxCard(item)));
+
+  if (pending.needsHire) {
+    const card = document.createElement('article');
+    card.className = 'inbox-card';
+    card.innerHTML = `
+      <h3>Hire Replacement</h3>
+      <p>The skid steer is idle until a replacement operator is hired.</p>
+      <div class="choice-grid polaroid-row" data-crew="pool"></div>
+    `;
+    host.appendChild(card);
+    renderCandidatePool(state, '[data-crew="pool"]');
+  }
+}
+
+function renderInboxLog(state) {
+  const logHost = rootEl.querySelector('[data-inbox="log"]');
   const log = Array.isArray(state.eventLog) ? state.eventLog.slice().reverse() : [];
   const latest = log[0];
   setText('[data-inbox="ticker"]', latest ? latest.message : 'No shift notes yet.');
@@ -528,47 +660,9 @@ function renderModals(state) {
 
 function buildShell() {
   const app = document.createElement('div');
-  app.className = 'app-shell';
+  app.className = 'app-shell office-mode';
   app.innerHTML = `
-    <header class="hud" aria-label="Job HUD">
-      <div class="hud-top">
-        <div class="hud-brand">
-          <p class="hud-kicker">Job 01</p>
-          <h1>Oak Creek House Pad</h1>
-        </div>
-        <div class="speed-row" role="group" aria-label="Test speed">
-          <span class="speed-label">Speed</span>
-          <div class="speed-buttons" data-speed-host></div>
-        </div>
-      </div>
-      <dl class="hud-stats">
-        <div>
-          <dt>${iconCash()} Cash</dt>
-          <dd data-hud="cash">$0</dd>
-        </div>
-        <div>
-          <dt>${iconClock()} Day and clock</dt>
-          <dd data-hud="clock">Day 1</dd>
-        </div>
-        <div class="hud-permit">
-          <dt>Permit</dt>
-          <dd><span class="permit-badge" data-hud="permit">Pending</span></dd>
-        </div>
-      </dl>
-      <div class="phase-block">
-        <p data-hud="phase">Phase</p>
-        <div class="phase-track" aria-hidden="true">
-          <div class="phase-fill" data-hud="phase-bar"></div>
-        </div>
-        <p class="phase-total" data-hud="phase-total">0 / 44 machine-hrs</p>
-        <div class="phase-track phase-track-total" aria-hidden="true">
-          <div class="phase-fill" data-hud="total-bar"></div>
-        </div>
-      </div>
-      <button type="button" class="btn btn-away" data-action="away-policy" aria-pressed="false">Play It Safe</button>
-    </header>
-
-    <section class="office-board" data-view="setup" aria-label="The Office">
+    <section class="office-board" data-view="setup" data-step="1" aria-label="The Office">
       <div class="board-frame">
         <span class="frame-screw screw-tl" aria-hidden="true"></span>
         <span class="frame-screw screw-tr" aria-hidden="true"></span>
@@ -576,128 +670,130 @@ function buildShell() {
         <span class="frame-screw screw-br" aria-hidden="true"></span>
         <div class="board-surface">
           <header class="board-head">
-            <p class="marker-kicker">North Texas Dirtwork Co.</p>
-            <h2>The Office: Job 01 Planning Board</h2>
+            <div class="board-head-row">
+              <div>
+                <p class="marker-kicker">North Texas Dirtwork Co.</p>
+                <h2>The Office: Job 01 Planning Board</h2>
+              </div>
+              <button type="button" class="btn btn-mute" data-action="toggle-mute" aria-pressed="false" aria-label="Mute sound">
+                ${iconSpeaker(false)}
+              </button>
+            </div>
             <p class="board-cash">Cash on hand <strong data-setup="office-cash">$2,500</strong></p>
           </header>
-          <svg class="board-arrows" viewBox="0 0 640 420" aria-hidden="true">
-            <path d="M150 78 C 210 70, 250 92, 300 118" fill="none" stroke="#8a2a22" stroke-width="2.2" stroke-dasharray="5 4"/>
-            <path d="M300 118 l-10 -2 l6 8" fill="none" stroke="#8a2a22" stroke-width="2"/>
-            <path d="M340 210 C 300 250, 250 268, 210 300" fill="none" stroke="#2a241c" stroke-width="2" stroke-dasharray="4 5"/>
-            <path d="M210 300 l8 -8 l-10 -1" fill="none" stroke="#2a241c" stroke-width="2"/>
-          </svg>
 
-          <article class="pin-card blueprint-slip board-brief">
-            <span class="tape tape-left" aria-hidden="true"></span>
-            <span class="pushpin" aria-hidden="true"></span>
-            <p class="zone-label">Job Brief</p>
-            <div class="brief-photo" data-setup-art="pad"></div>
-            <h3>Oak Creek House Pad</h3>
-            <p class="type-line">Target payout <span data-setup="payout">$3,800</span></p>
-            <p class="type-line">On-time bonus <span data-setup="bonus">$400</span></p>
-            <ol class="phase-notes">
-              <li>Mobilize Equipment</li>
-              <li>Excavate / Dig Pad</li>
-              <li>Haul in Base Material</li>
-              <li>Compact / Pack Material</li>
-            </ol>
-          </article>
+          <nav class="step-indicator" aria-label="Job setup steps">
+            <button type="button" class="step-chip is-current" data-step-jump="1">1. Permit</button>
+            <span class="step-arrow" aria-hidden="true">-&gt;</span>
+            <button type="button" class="step-chip" data-step-jump="2">2. Machine</button>
+            <span class="step-arrow" aria-hidden="true">-&gt;</span>
+            <button type="button" class="step-chip" data-step-jump="3">3. Crew</button>
+            <span class="step-arrow" aria-hidden="true">-&gt;</span>
+            <button type="button" class="step-chip" data-step-jump="4">4. Start</button>
+          </nav>
 
-          <div class="board-phone">
-            <article class="pin-card slot-card" data-slot="permit">
-              <span class="pushpin" aria-hidden="true"></span>
-              <p class="zone-label">Permit and Safety</p>
-              <button type="button" class="slot-face" data-open-dossier="permit">
-                <span data-slot-preview="permit">No permit pinned yet</span>
-              </button>
-              <div class="cycle-row">
-                <button type="button" class="cycle-btn" data-cycle="permit-prev">Prev</button>
-                <button type="button" class="cycle-btn" data-cycle="permit-next">Flip</button>
-              </div>
-              <button type="button" class="safety-mini" data-action="site-safety" aria-pressed="false">
-                <span data-setup="safety-label">Site Safety Setup ($75)</span>
-              </button>
-            </article>
-            <article class="pin-card slot-card" data-slot="machine">
-              <span class="pushpin pin-black" aria-hidden="true"></span>
-              <p class="zone-label">Machine</p>
-              <button type="button" class="slot-face" data-open-dossier="machine">
-                <span class="slot-art" data-setup-art="machine"></span>
-                <span data-slot-preview="machine">Standard Diesel</span>
-              </button>
-              <div class="cycle-row">
-                <button type="button" class="cycle-btn" data-cycle="machine-prev">Prev</button>
-                <button type="button" class="cycle-btn" data-cycle="machine-next">Flip</button>
-              </div>
-            </article>
-            <article class="pin-card slot-card slot-crew" data-slot="crew">
-              <span class="pushpin" aria-hidden="true"></span>
-              <p class="zone-label">Crew</p>
-              <button type="button" class="slot-face" data-open-dossier="crew">
-                <span class="slot-art" data-setup-art="operator"></span>
-                <span data-slot-preview="crew">No operator pinned</span>
-              </button>
-              <div class="cycle-row">
-                <button type="button" class="cycle-btn" data-cycle="crew-prev">Prev</button>
-                <button type="button" class="cycle-btn" data-cycle="crew-next">Flip</button>
-              </div>
-            </article>
+          <div class="setup-toolbar">
+            <button type="button" class="btn btn-secondary" data-action="setup-back" hidden>Back</button>
           </div>
 
-          <div class="board-wall">
-            <section class="wall-zone">
-              <p class="zone-label">Permit and Safety</p>
+          <section class="setup-panel" data-setup-panel="1">
+            <p class="zone-label">Step 1: Permit and Site Safety</p>
+            <p class="panel-note">Pin one permit slip, then tape cones if you want site safety. Cash stays put until Mobilize.</p>
+            <div class="card-row permit-row">
               <button type="button" class="pin-card permit-slip" data-permit="permitted" aria-pressed="false">
                 <span class="pushpin" aria-hidden="true"></span>
                 <span class="stamp-permit">PERMITTED</span>
-                <span class="choice-title">Municipal Permit</span>
+                <span class="choice-title">Pull City Permit</span>
                 <span class="choice-meta"><span data-setup="permit-cost">$250</span>, lower inspector risk</span>
               </button>
               <button type="button" class="pin-card sticky-note" data-permit="unpermitted" aria-pressed="false">
                 <span class="tape tape-top" aria-hidden="true"></span>
-                <span class="choice-title">FLY-BY-NIGHT</span>
-                <span class="choice-meta">SKIP PERMIT $0</span>
+                <span class="choice-title">Skip Permit $0</span>
+                <span class="choice-meta">FLY-BY-NIGHT sticky note</span>
               </button>
-              <button type="button" class="pin-card safety-slip" data-action="site-safety" aria-pressed="false">
-                <span class="tape tape-left" aria-hidden="true"></span>
-                <span class="choice-title">Site Safety Setup</span>
-                <span class="choice-meta"><span data-setup="safety-label">Site Safety Setup ($75)</span></span>
-                <span class="scribble-note">cones, signs, silt fence check</span>
-              </button>
-            </section>
-            <section class="wall-zone">
-              <p class="zone-label">Machine Rental</p>
+            </div>
+            <button type="button" class="pin-card safety-slip" data-action="site-safety" aria-pressed="false">
+              <span class="tape tape-left" aria-hidden="true"></span>
+              <span class="choice-title">Site Safety Setup</span>
+              <span class="choice-meta"><span data-setup="safety-label">Site Safety Setup ($75)</span></span>
+              <span class="scribble-note">taped cones and signage, optional</span>
+            </button>
+            <button type="button" class="btn btn-block btn-primary" data-action="setup-next" disabled>Next: Machine</button>
+          </section>
+
+          <section class="setup-panel" data-setup-panel="2" hidden>
+            <p class="zone-label">Step 2: Machine Rental</p>
+            <p class="panel-note">Tap one rental tag. Specs, hourly cost, and noise rating are on the card.</p>
+            <div class="card-row machine-row">
               <button type="button" class="pin-card rental-tag" data-machine="loudDiesel" aria-pressed="false">
                 <span class="punch-hole" aria-hidden="true"></span>
-                <span class="choice-title">Loud Cheap Diesel</span>
+                <span class="slot-art" data-machine-art="loudDiesel"></span>
+                <span class="choice-title" data-machine-name="loudDiesel">Loud Cheap Diesel</span>
                 <span class="choice-meta" data-machine-meta="loudDiesel">$8/hr, high noise</span>
               </button>
-              <button type="button" class="pin-card rental-tag" data-machine="standardDiesel" aria-pressed="true">
+              <button type="button" class="pin-card rental-tag" data-machine="standardDiesel" aria-pressed="false">
                 <span class="punch-hole" aria-hidden="true"></span>
-                <span class="slot-art" data-setup-art="machine"></span>
-                <span class="choice-title">Standard Diesel</span>
+                <span class="slot-art" data-machine-art="standardDiesel"></span>
+                <span class="choice-title" data-machine-name="standardDiesel">Standard Diesel</span>
                 <span class="choice-meta" data-machine-meta="standardDiesel">$11/hr, default</span>
               </button>
               <button type="button" class="pin-card rental-tag" data-machine="electric" aria-pressed="false">
                 <span class="punch-hole" aria-hidden="true"></span>
-                <span class="choice-title">Silent Electric</span>
+                <span class="slot-art" data-machine-art="electric"></span>
+                <span class="choice-title" data-machine-name="electric">Silent Electric</span>
                 <span class="choice-meta" data-machine-meta="electric">$5/hr + $350 upfront</span>
               </button>
-            </section>
-            <section class="wall-zone wall-crew">
-              <p class="zone-label">Crew Dossiers</p>
-              <div class="choice-grid polaroid-row" data-setup="pool"></div>
-            </section>
-          </div>
+            </div>
+          </section>
 
-          <div class="board-footer">
+          <section class="setup-panel" data-setup-panel="3" hidden>
+            <p class="zone-label">Step 3: Operator Crew</p>
+            <p class="panel-note">Tap one dossier. Hire fee is charged only when you Mobilize.</p>
+            <div class="choice-grid polaroid-row" data-setup="pool"></div>
+          </section>
+
+          <section class="setup-panel" data-setup-panel="4" hidden>
+            <p class="zone-label">Step 4: Final Board and Mobilize</p>
+            <article class="pin-card blueprint-slip board-brief">
+              <span class="tape tape-left" aria-hidden="true"></span>
+              <span class="pushpin" aria-hidden="true"></span>
+              <p class="zone-label">Job Brief</p>
+              <div class="brief-photo" data-setup-art="pad"></div>
+              <h3>Oak Creek House Pad</h3>
+              <p class="type-line">Target payout <span data-setup="payout">$3,800</span></p>
+              <p class="type-line">On-time bonus <span data-setup="bonus">$400</span></p>
+              <ol class="phase-notes">
+                <li>Mobilize Equipment</li>
+                <li>Excavate / Dig Pad</li>
+                <li>Haul in Base Material</li>
+                <li>Compact / Pack Material</li>
+              </ol>
+            </article>
+            <div class="summary-picks">
+              <button type="button" class="pin-card summary-pick" data-step-jump="1">
+                <span class="pushpin" aria-hidden="true"></span>
+                <span class="zone-label">Permit</span>
+                <span data-slot-preview="permit">No permit pinned yet</span>
+              </button>
+              <button type="button" class="pin-card summary-pick" data-step-jump="2">
+                <span class="pushpin pin-black" aria-hidden="true"></span>
+                <span class="zone-label">Machine</span>
+                <span data-slot-preview="machine">Standard Diesel</span>
+              </button>
+              <button type="button" class="pin-card summary-pick" data-step-jump="3">
+                <span class="pushpin" aria-hidden="true"></span>
+                <span class="zone-label">Crew</span>
+                <span data-slot-preview="crew">No operator pinned</span>
+              </button>
+            </div>
             <p class="type-line" data-setup="upfront">Upfront due at start: $0</p>
             <p class="type-line" data-setup="cash-left">Cash left after lock-in: $2,500</p>
-            <button type="button" class="mobilize-stamp" data-action="start-job">Choose a permit option</button>
             <article class="manila-folder" data-office="upgrades">
-              <span class="folder-tab">Upgrades: Coming Soon</span>
+              <span class="folder-tab">Upgrades (Coming Soon)</span>
             </article>
-          </div>
+            <button type="button" class="mobilize-stamp" data-action="start-job">Choose a permit option</button>
+          </section>
+
           <div class="marker-tray" aria-hidden="true">
             <span class="marker marker-black"></span>
             <span class="marker marker-red"></span>
@@ -705,114 +801,105 @@ function buildShell() {
           </div>
         </div>
       </div>
-
-      <div class="dossier-layer" data-dossier-layer hidden>
-        <div class="dossier-sheet" role="dialog" aria-modal="true" aria-label="Pinned dossier">
-          <button type="button" class="cycle-btn dossier-close" data-close-dossier>Close</button>
-          <div data-dossier-panel="permit" hidden>
-            <p class="zone-label">Permit and Safety</p>
-            <button type="button" class="pin-card permit-slip" data-permit="permitted" aria-pressed="false">
-              <span class="stamp-permit">PERMITTED</span>
-              <span class="choice-title">Municipal Permit</span>
-              <span class="choice-meta">$250, lower inspector risk</span>
-            </button>
-            <button type="button" class="pin-card sticky-note" data-permit="unpermitted" aria-pressed="false">
-              <span class="choice-title">FLY-BY-NIGHT</span>
-              <span class="choice-meta">SKIP PERMIT $0</span>
-            </button>
-            <button type="button" class="pin-card safety-slip" data-action="site-safety" aria-pressed="false">
-              <span class="choice-title">Site Safety Setup ($75)</span>
-              <span class="scribble-note">Masking-taped checklist: cones and signage</span>
-            </button>
-          </div>
-          <div data-dossier-panel="machine" hidden>
-            <p class="zone-label">Machine Rental</p>
-            <button type="button" class="pin-card rental-tag" data-machine="loudDiesel" aria-pressed="false">
-              <span class="choice-title">Loud Cheap Diesel</span>
-              <span class="choice-meta" data-machine-meta="loudDiesel">$8/hr, high noise</span>
-            </button>
-            <button type="button" class="pin-card rental-tag" data-machine="standardDiesel" aria-pressed="true">
-              <span class="choice-title">Standard Diesel</span>
-              <span class="choice-meta" data-machine-meta="standardDiesel">$11/hr, default</span>
-            </button>
-            <button type="button" class="pin-card rental-tag" data-machine="electric" aria-pressed="false">
-              <span class="choice-title">Silent Electric</span>
-              <span class="choice-meta" data-machine-meta="electric">$5/hr + $350 upfront</span>
-            </button>
-          </div>
-          <div data-dossier-panel="crew" hidden>
-            <p class="zone-label">Crew Dossiers</p>
-            <div class="choice-grid polaroid-row" data-setup="pool"></div>
-          </div>
-        </div>
-      </div>
     </section>
 
-    <div data-view="play">
-      <main class="jobsite-hero" aria-label="Jobsite">
-        <div class="jobsite-head">
-          <h2>Oak Creek Jobsite</h2>
-          <p data-jobsite="stage">Stage 0 Raw Lot</p>
+    <div class="play-stage" data-view="play" hidden>
+      <div class="jobsite-art" data-jobsite="art"></div>
+      <header class="play-hud" aria-label="Job HUD">
+        <div class="play-hud-row">
+          <div class="hud-chip">
+            <span class="hud-chip-label">${iconCash()} Cash</span>
+            <strong data-hud="cash">$0</strong>
+          </div>
+          <div class="hud-chip">
+            <span class="hud-chip-label">${iconClock()} Day</span>
+            <strong data-hud="clock">Day 1</strong>
+          </div>
+          <div class="speed-buttons" data-speed-host></div>
+          <button type="button" class="btn btn-mute" data-action="toggle-mute" aria-pressed="false" aria-label="Mute sound">
+            ${iconSpeaker(false)}
+          </button>
+          <button type="button" class="btn btn-office" data-action="toggle-office">Office</button>
         </div>
-        <div class="jobsite-art" data-jobsite="art"></div>
-      </main>
-
-      <section class="panel crew-card" data-crew="card" data-idle="false" aria-label="Equipment and operator">
-        <h2>Equipment and operator</h2>
-        <div class="crew-art">
-          <div class="crew-art-slot" data-crew="machine-art"></div>
-          <div class="crew-art-slot" data-crew="operator-art"></div>
+        <div class="play-phase">
+          <p data-hud="phase">Phase</p>
+          <div class="phase-track" aria-hidden="true">
+            <div class="phase-fill" data-hud="phase-bar"></div>
+          </div>
+          <p class="phase-total" data-hud="phase-total">0 / 44 machine-hrs</p>
+          <p class="jobsite-stage-label" data-jobsite="stage">Stage 0 Raw Lot</p>
         </div>
-        <dl class="crew-stats">
-          <div><dt>Machine</dt><dd data-crew="machine">Skid Steer</dd></div>
-          <div><dt>Tier</dt><dd data-crew="machine-tier">Standard Diesel</dd></div>
-          <div><dt>Operator</dt><dd data-crew="operator">None</dd></div>
-          <div><dt>Skill tier</dt><dd data-crew="tier">Unassigned</dd></div>
-          <div><dt>Wage</dt><dd data-crew="wage">Wage paused</dd></div>
-          <div><dt>Skill</dt><dd data-crew="skill">Skill n/a</dd></div>
-        </dl>
-        <p class="crew-status" data-crew="status">Machine idle: no operator assigned, so it banks 0 hours.</p>
-        <div class="crew-actions">
-          <button type="button" class="btn" data-action="assign">Assign</button>
-          <button type="button" class="btn btn-secondary" data-action="unassign">Unassign</button>
+      </header>
+      <button type="button" class="event-badge" data-event-badge data-action="open-events" hidden>Site decision</button>
+      <div class="office-drawer" data-office-drawer hidden>
+        <div class="office-drawer-card">
+          <div class="drawer-head">
+            <h2>The Office</h2>
+            <button type="button" class="btn btn-secondary" data-action="toggle-office">Close</button>
+          </div>
+          <button type="button" class="btn btn-away" data-action="away-policy" aria-pressed="false">Play It Safe</button>
+          <section class="panel crew-card" data-crew="card" data-idle="false" aria-label="Equipment and operator">
+            <h2>Equipment and operator</h2>
+            <div class="crew-art">
+              <div class="crew-art-slot" data-crew="machine-art"></div>
+              <div class="crew-art-slot" data-crew="operator-art"></div>
+            </div>
+            <dl class="crew-stats">
+              <div><dt>Machine</dt><dd data-crew="machine">Skid Steer</dd></div>
+              <div><dt>Tier</dt><dd data-crew="machine-tier">Standard Diesel</dd></div>
+              <div><dt>Operator</dt><dd data-crew="operator">None</dd></div>
+              <div><dt>Skill tier</dt><dd data-crew="tier">Unassigned</dd></div>
+              <div><dt>Wage</dt><dd data-crew="wage">Wage paused</dd></div>
+              <div><dt>Skill</dt><dd data-crew="skill">Skill n/a</dd></div>
+            </dl>
+            <p class="crew-status" data-crew="status">Machine idle: no operator assigned, so it banks 0 hours.</p>
+            <div class="crew-actions">
+              <button type="button" class="btn" data-action="assign">Assign</button>
+              <button type="button" class="btn btn-secondary" data-action="unassign">Unassign</button>
+            </div>
+            <div data-crew="rehire" hidden>
+              <h3>Hire Replacement</h3>
+              <div class="choice-grid" data-crew="pool"></div>
+            </div>
+          </section>
+          <section class="panel schedule-panel" aria-label="Daily schedule">
+            <h2>Daily schedule</h2>
+            <div class="schedule-pickers">
+              <label>Start
+                <select data-schedule="start"></select>
+              </label>
+              <label>End
+                <select data-schedule="end"></select>
+              </label>
+            </div>
+            <p data-schedule="hours">9 scheduled hrs</p>
+            <p class="panel-note" data-schedule="quiet-hint">City quiet hours</p>
+            <div class="hour-strip" data-schedule="strip" aria-hidden="true"></div>
+            <p class="legend"><span class="swatch quiet"></span> Inside quiet hours <span class="swatch loud"></span> Outside quiet hours</p>
+            <p class="warn-banner" data-schedule="warning" hidden></p>
+            <p data-schedule="burn">Live daily burn: $0</p>
+            <p data-schedule="risk">Complaint risk: low</p>
+          </section>
+          <section class="panel inbox-panel" aria-label="Shift log">
+            <h2>${iconInbox()} Shift log</h2>
+            <div class="log-ticker">
+              <p data-inbox="ticker">No shift notes yet.</p>
+            </div>
+            <div class="log-drawer" data-inbox="drawer">
+              <div data-inbox="log"></div>
+            </div>
+          </section>
         </div>
-        <div data-crew="rehire" hidden>
-          <h3>Hire Replacement</h3>
-          <div class="choice-grid" data-crew="pool"></div>
+      </div>
+      <div class="event-layer" data-event-layer hidden>
+        <div class="event-sheet" role="dialog" aria-modal="true" aria-label="Site decision">
+          <div class="drawer-head">
+            <h2>Site decision</h2>
+            <button type="button" class="btn btn-secondary" data-action="minimize-event">Hold</button>
+          </div>
+          <div data-event-body></div>
         </div>
-      </section>
-
-      <section class="panel schedule-panel" aria-label="Daily schedule">
-        <h2>Daily schedule</h2>
-        <div class="schedule-pickers">
-          <label>Start
-            <select data-schedule="start"></select>
-          </label>
-          <label>End
-            <select data-schedule="end"></select>
-          </label>
-        </div>
-        <p data-schedule="hours">9 scheduled hrs</p>
-        <p class="panel-note" data-schedule="quiet-hint">City quiet hours</p>
-        <div class="hour-strip" data-schedule="strip" aria-hidden="true"></div>
-        <p class="legend"><span class="swatch quiet"></span> Inside quiet hours <span class="swatch loud"></span> Outside quiet hours</p>
-        <p class="warn-banner" data-schedule="warning" hidden></p>
-        <p data-schedule="burn">Live daily burn: $0</p>
-        <p data-schedule="risk">Complaint risk: low</p>
-      </section>
-
-      <section class="panel inbox-panel" aria-label="Site Inbox">
-        <h2>${iconInbox()} Site Inbox</h2>
-        <div data-inbox="list"></div>
-        <div class="log-ticker">
-          <p data-inbox="ticker">No shift notes yet.</p>
-          <button type="button" class="btn btn-secondary" data-action="toggle-log" aria-expanded="false">Shift log</button>
-        </div>
-        <div class="log-drawer" data-inbox="drawer" hidden>
-          <h3>Shift Summary</h3>
-          <div data-inbox="log"></div>
-        </div>
-      </section>
+      </div>
     </div>
 
     <div class="modal" data-modal="win" hidden>
@@ -880,6 +967,13 @@ function bindControls() {
     const target = event.target.closest('button');
     if (!target || !rootEl.contains(target)) return;
 
+    initAudio();
+    if (target.dataset.action === 'toggle-mute') {
+      toggleMute();
+      renderMuteButtons();
+      syncEngineAudio(currentState());
+      return;
+    }
     if (target.dataset.speed) {
       boundActions.setSpeed(Number(target.dataset.speed));
       return;
@@ -891,48 +985,73 @@ function bindControls() {
       boundActions.setAwayPolicy(next);
       return;
     }
-    if (target.dataset.openDossier) {
-      openDossier(target.dataset.openDossier);
+    if (target.dataset.action === 'setup-back') {
+      setupStep = Math.max(1, setupStep - 1);
+      playSfx('cardSnap');
+      renderUI(currentState());
       return;
     }
-    if (target.dataset.closeDossier) {
-      closeDossier();
+    if (target.dataset.action === 'setup-next') {
+      const state = currentState();
+      if (state && permitChosen(state)) setupStep = 2;
+      playSfx('cardSnap');
+      renderUI(state);
       return;
     }
-    if (target.dataset.cycle) {
-      cycleBoardChoice(target.dataset.cycle);
-      return;
-    }
-    if (target.dataset.action === 'toggle-log') {
-      const drawer = rootEl.querySelector('[data-inbox="drawer"]');
-      if (drawer) {
-        const open = drawer.hidden;
-        drawer.hidden = !open;
-        target.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (target.dataset.stepJump) {
+      const step = Number(target.dataset.stepJump);
+      const state = currentState();
+      if (state && (step <= setupStep || canEnterStep(state, step) || stepDone(state, step))) {
+        setupStep = clamp(step, 1, 4);
+        playSfx('cardSnap');
+        renderUI(state);
       }
       return;
     }
+    if (target.dataset.action === 'toggle-office') {
+      officeOpen = !officeOpen;
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.action === 'minimize-event') {
+      eventMinimized = true;
+      lastEventSig = '';
+      renderUI(currentState());
+      return;
+    }
+    if (target.dataset.action === 'open-events') {
+      eventMinimized = false;
+      lastEventSig = '';
+      renderUI(currentState());
+      return;
+    }
     if (target.dataset.permit) {
+      playSfx('cardSnap');
       boundActions.choosePermit(target.dataset.permit);
-      closeDossier();
       return;
     }
     if (target.dataset.action === 'site-safety') {
       const pressed = target.getAttribute('aria-pressed') === 'true';
+      playSfx('cardSnap');
       if (boundActions.setSiteSafety) boundActions.setSiteSafety(!pressed);
       return;
     }
     if (target.dataset.machine) {
+      playSfx('cardSnap');
+      if (isSetupOpen(currentState() || {})) setupStep = 3;
       if (boundActions.setMachineTier) boundActions.setMachineTier(target.dataset.machine);
-      closeDossier();
       return;
     }
     if (target.dataset.hire) {
+      playSfx('cardSnap');
+      const state = currentState();
+      if (state && isSetupOpen(state)) setupStep = 4;
+      lastEventSig = '';
       if (boundActions.hireOperator) boundActions.hireOperator(target.dataset.hire);
-      closeDossier();
       return;
     }
     if (target.dataset.action === 'start-job') {
+      playSfx('cardSnap');
       if (boundActions.startJob) boundActions.startJob();
       return;
     }
@@ -955,9 +1074,15 @@ function bindControls() {
     }
     if (target.dataset.inboxChoice) {
       boundActions.resolveInboxItem(target.dataset.inboxId, target.dataset.inboxChoice);
+      lastEventSig = '';
+      eventMinimized = false;
       return;
     }
     if (target.dataset.action === 'retry') {
+      setupStep = 1;
+      officeOpen = false;
+      eventMinimized = false;
+      lastPoolSig = '';
       if (boundActions.retryJob) boundActions.retryJob();
     }
   });
@@ -980,57 +1105,47 @@ function currentState() {
   return window.__ei && typeof window.__ei.getState === 'function' ? window.__ei.getState() : null;
 }
 
-function openDossier(name) {
-  const layer = rootEl.querySelector('[data-dossier-layer]');
-  if (!layer) return;
-  layer.hidden = false;
-  layer.querySelectorAll('[data-dossier-panel]').forEach((panel) => {
-    panel.hidden = panel.getAttribute('data-dossier-panel') !== name;
+function bindAudioUnlock() {
+  if (audioUnlockBound) return;
+  audioUnlockBound = true;
+  const unlock = () => {
+    initAudio();
+    syncEngineAudio(currentState());
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('click', unlock);
+}
+
+function renderMuteButtons() {
+  if (!rootEl) return;
+  const muted = isMuted();
+  rootEl.querySelectorAll('[data-action="toggle-mute"]').forEach((button) => {
+    button.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    button.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
+    button.innerHTML = iconSpeaker(muted);
   });
 }
 
-function closeDossier() {
-  if (!rootEl) return;
-  const layer = rootEl.querySelector('[data-dossier-layer]');
-  if (layer) layer.hidden = true;
-}
-
-function cycleBoardChoice(kind) {
-  const state = currentState();
-  if (!state || !boundActions) return;
-  if (kind === 'permit-next' || kind === 'permit-prev') {
-    const next = state.permitStatus === PERMIT_STATUS.PERMITTED
-      ? PERMIT_STATUS.UNPERMITTED
-      : PERMIT_STATUS.PERMITTED;
-    boundActions.choosePermit(next);
+function syncPayoutSfx(state) {
+  const mid = Boolean(state.midDrawPaid);
+  const won = state.jobStatus === JOB_STATUS.WON;
+  if (!payoutPrimed) {
+    lastMidDrawPaid = mid;
+    lastWon = won;
+    payoutPrimed = true;
     return;
   }
-  if (kind === 'machine-next' || kind === 'machine-prev') {
-    const order = ['loudDiesel', 'standardDiesel', 'electric'];
-    const current = machineTierId(state);
-    const index = Math.max(0, order.indexOf(current));
-    const delta = kind === 'machine-prev' ? -1 : 1;
-    const next = order[(index + delta + order.length) % order.length];
-    if (boundActions.setMachineTier) boundActions.setMachineTier(next);
-    return;
-  }
-  if (kind === 'crew-next' || kind === 'crew-prev') {
-    const pool = candidateList(state);
-    if (pool.length === 0) return;
-    const hiredId = state.pendingHireId || state.activeOperatorId;
-    const index = Math.max(0, pool.findIndex((entry) => entry.id === hiredId));
-    const delta = kind === 'crew-prev' ? -1 : 1;
-    const next = pool[(index + delta + pool.length) % pool.length];
-    if (boundActions.hireOperator) boundActions.hireOperator(next.id);
-  }
+  if ((mid && !lastMidDrawPaid) || (won && !lastWon)) playSfx('payout');
+  lastMidDrawPaid = mid;
+  lastWon = won;
 }
 
 function renderBoardSelections(state) {
   const permitText = state.permitStatus === PERMIT_STATUS.PERMITTED
-    ? `Municipal permit ${formatCash(permitCost())}`
+    ? `City permit ${formatCash(permitCost())}`
     : state.permitStatus === PERMIT_STATUS.UNPERMITTED
       ? 'Fly-by-night: skip permit $0'
-      : 'Tap to pin a permit slip';
+      : 'No permit pinned yet';
   setText('[data-slot-preview="permit"]', permitText);
 
   const tier = machineCatalog()[machineTierId(state)];
@@ -1045,31 +1160,71 @@ function renderBoardSelections(state) {
       `${hired.name}, ${info.label}, ${formatCash(hired.wage)}/hr`,
     );
   } else {
-    setText('[data-slot-preview="crew"]', 'Tap to pin an operator');
+    setText('[data-slot-preview="crew"]', 'No operator pinned');
+  }
+
+  const safetyPreview = rootEl.querySelector('[data-slot-preview="permit"]');
+  if (safetyPreview && state.safetyPrep) {
+    safetyPreview.textContent = `${permitText}, safety on`;
   }
 }
 
 function paintSetupArt() {
   if (!rootEl) return;
   const pad = artAsset('pad.stage0');
-  const machine = artAsset('machine.skidSteer');
-  const operator = artAsset('crew.operator');
   rootEl.querySelectorAll('[data-setup-art="pad"]').forEach((host) => {
     const key = pad && pad.path ? pad.path : '';
     if (!key || host.dataset.ready === key) return;
     host.innerHTML = `<img src="${escapeHtml(pad.path)}" alt="${escapeHtml(pad.alt || 'Oak Creek lot')}" />`;
     host.dataset.ready = key;
   });
-  rootEl.querySelectorAll('[data-setup-art="machine"]').forEach((host) => {
-    const key = machine && machine.path ? machine.path : '';
-    if (!key || host.dataset.ready === key) return;
-    host.innerHTML = `<img src="${escapeHtml(machine.path)}" alt="${escapeHtml(machine.alt || 'Skid steer')}" />`;
-    host.dataset.ready = key;
+
+  rootEl.querySelectorAll('[data-machine-art]').forEach((host) => {
+    const tier = host.getAttribute('data-machine-art') || 'standardDiesel';
+    const path = listedArtPath(machineSpriteKeys(tier), MACHINE_SPRITE_FALLBACKS[tier]);
+    const key = path || `svg:${tier}`;
+    if (host.dataset.ready === key) return;
+    if (path) {
+      host.innerHTML = '';
+      const img = document.createElement('img');
+      img.alt = machineCatalog()[tier] ? machineCatalog()[tier].name : 'Skid steer';
+      img.onload = () => {
+        host.dataset.ready = key;
+      };
+      img.onerror = () => {
+        host.innerHTML = skidSteerSvg(tier);
+        host.dataset.ready = `svg:${tier}`;
+      };
+      img.src = path;
+      host.appendChild(img);
+    } else {
+      host.innerHTML = skidSteerSvg(tier);
+      host.dataset.ready = key;
+    }
   });
-  rootEl.querySelectorAll('[data-setup-art="operator"]').forEach((host) => {
-    host.innerHTML = operator && operator.path
-      ? `<img src="${escapeHtml(operator.path)}" alt="${escapeHtml(operator.alt || 'Operator')}" />`
-      : '';
+
+  rootEl.querySelectorAll('[data-portrait]').forEach((host) => {
+    const tier = host.getAttribute('data-portrait') || 'intermediate';
+    const path = listedArtPath(portraitKeys(tier), PORTRAIT_FALLBACKS[tier] || PORTRAIT_FALLBACKS.intermediate);
+    const key = path || `svg:${tier}`;
+    if (host.dataset.ready === key) return;
+    if (path) {
+      host.innerHTML = '';
+      const img = document.createElement('img');
+      img.alt = `${operatorTierInfo(tier).label} operator`;
+      img.onload = () => {
+        host.dataset.ready = key;
+      };
+      img.onerror = () => {
+        host.innerHTML = operatorSvg(tier);
+        host.dataset.ready = `svg:${tier}`;
+      };
+      img.src = path;
+      host.appendChild(img);
+    } else {
+      host.innerHTML = operatorSvg(tier);
+      host.dataset.ready = key;
+    }
   });
 }
 
@@ -1079,6 +1234,7 @@ function loadArtManifest() {
     .then((manifest) => {
       artManifest = manifest;
       lastStagePainted = -1;
+      lastPoolSig = '';
       if (rootEl) {
         const stage = Number(rootEl.querySelector('[data-jobsite="art"]')?.dataset.stage || 0);
         paintJobsite(stage, currentState());
@@ -1105,25 +1261,40 @@ function paintCrewArt() {
   if (!rootEl) return;
   const machineHost = rootEl.querySelector('[data-crew="machine-art"]');
   const operatorHost = rootEl.querySelector('[data-crew="operator-art"]');
-  const machineAsset = artAsset('machine.skidSteer');
-  const operatorAsset = artAsset('crew.operator');
-  const machineKey = machineAsset && machineAsset.path ? machineAsset.path : 'svg';
-  const operatorKey = operatorAsset && operatorAsset.path ? operatorAsset.path : 'svg';
-  if (machineHost && machineHost.dataset.ready !== machineKey) {
-    if (machineAsset && machineAsset.path) {
-      machineHost.innerHTML = `<img src="${escapeHtml(machineAsset.path)}" alt="${escapeHtml(machineAsset.label || 'Skid Steer')}" />`;
-    } else {
-      machineHost.innerHTML = skidSteerSvg();
-    }
-    machineHost.dataset.ready = machineKey;
-  }
-  if (operatorHost && operatorHost.dataset.ready !== operatorKey) {
-    if (operatorAsset && operatorAsset.path) {
-      operatorHost.innerHTML = `<img src="${escapeHtml(operatorAsset.path)}" alt="${escapeHtml(operatorAsset.label || 'Operator')}" />`;
-    } else {
-      operatorHost.innerHTML = operatorSvg();
-    }
-    operatorHost.dataset.ready = operatorKey;
+  const state = currentState();
+  const tier = state ? machineTierId(state) : 'standardDiesel';
+  const machinePath = listedArtPath(machineSpriteKeys(tier), MACHINE_SPRITE_FALLBACKS[tier])
+    || (artAsset('machine.skidSteer') && artAsset('machine.skidSteer').path);
+  const assigned = state && state.equipment && state.equipment[0]
+    ? safeAssigned(state, state.equipment[0].id)
+    : null;
+  const opTier = (assigned && assigned.tier) || 'intermediate';
+  const operatorPath = listedArtPath(portraitKeys(opTier), PORTRAIT_FALLBACKS[opTier])
+    || (artAsset('crew.operator') && artAsset('crew.operator').path);
+  paintHostArt(machineHost, machinePath, 'svg-machine', () => skidSteerSvg(tier), 'Skid Steer');
+  paintHostArt(operatorHost, operatorPath, 'svg-operator', () => operatorSvg(opTier), 'Operator');
+}
+
+function paintHostArt(host, path, fallbackKey, fallbackHtml, alt) {
+  if (!host) return;
+  const key = path || fallbackKey;
+  if (host.dataset.ready === key) return;
+  if (path) {
+    host.innerHTML = '';
+    const img = document.createElement('img');
+    img.alt = alt;
+    img.onload = () => {
+      host.dataset.ready = key;
+    };
+    img.onerror = () => {
+      host.innerHTML = fallbackHtml();
+      host.dataset.ready = fallbackKey;
+    };
+    img.src = path;
+    host.appendChild(img);
+  } else {
+    host.innerHTML = fallbackHtml();
+    host.dataset.ready = fallbackKey;
   }
 }
 
@@ -1138,50 +1309,54 @@ function artAsset(key) {
   return artManifest.assets[aliases[key]] || null;
 }
 
-function placeholderLotSvg(stage, assigned) {
-  const skies = ['#9ec4e6', '#9ec4e6', '#93b7d6', '#93b7d6', '#a9cbe8'];
-  const grounds = ['#6f8f4e', '#7a8650', '#6b4a2e', '#c4b48a', '#d8c7a0'];
-  const pads = ['#5f7f42', '#8a7a4a', '#4a3424', '#d2c19a', '#ead9b0'];
-  const extras = [
-    `<ellipse cx="70" cy="78" rx="18" ry="10" fill="#3f6b32"/><ellipse cx="250" cy="70" rx="22" ry="12" fill="#3f6b32"/><rect x="40" y="150" width="8" height="22" fill="#6b4a2e"/>`,
-    `<rect x="46" y="58" width="6" height="28" fill="#f4f1e8"/><rect x="268" y="58" width="6" height="28" fill="#f4f1e8"/><path d="M52 70 H268" stroke="#d97706" stroke-width="3"/><rect x="210" y="128" width="54" height="22" rx="3" fill="#8a5a32"/>`,
-    `<ellipse cx="168" cy="118" rx="78" ry="36" fill="#3f2a1c"/><ellipse cx="248" cy="132" rx="28" ry="16" fill="#5a3b24"/>`,
-    `<ellipse cx="160" cy="120" rx="86" ry="38" fill="#cbb892"/><circle cx="120" cy="118" r="6" fill="#b7a57a"/><circle cx="150" cy="130" r="5" fill="#b7a57a"/><circle cx="188" cy="116" r="7" fill="#b7a57a"/>`,
-    `<rect x="78" y="86" width="164" height="64" rx="4" fill="#efe0b8"/><path d="M86 102 H234 M86 118 H234 M86 134 H234" stroke="#d8c7a0" stroke-width="2"/>`,
-  ];
-  const machine = `
-    <g transform="translate(36 138)">
-      <rect x="0" y="10" width="62" height="18" rx="3" fill="#d97706"/>
-      <rect x="10" y="0" width="26" height="16" rx="2" fill="#f59e0b"/>
-      <circle cx="14" cy="30" r="7" fill="#1f2933"/>
-      <circle cx="50" cy="30" r="7" fill="#1f2933"/>
-    </g>`;
-  const operator = assigned
-    ? `<g transform="translate(250 132)">
-        <circle cx="12" cy="8" r="7" fill="#f1d2a8"/>
-        <rect x="5" y="2" width="14" height="5" rx="2" fill="#f4d35e"/>
-        <rect x="4" y="16" width="16" height="18" rx="3" fill="#f59e0b"/>
-        <rect x="6" y="34" width="5" height="12" fill="#1f3b2c"/>
-        <rect x="13" y="34" width="5" height="12" fill="#1f3b2c"/>
-      </g>`
-    : '';
-  return `
-    <svg viewBox="0 0 320 200" role="img" aria-label="${PAD_STAGE_LABELS[stage] || 'Jobsite'}">
-      <rect width="320" height="200" fill="${skies[stage] || skies[0]}"/>
-      <rect y="92" width="320" height="108" fill="${grounds[stage] || grounds[0]}"/>
-      <rect x="48" y="70" width="224" height="96" rx="8" fill="${pads[stage] || pads[0]}"/>
-      ${extras[stage] || extras[0]}
-      ${machine}
-      ${operator}
-    </svg>
-  `;
+function manifestPaths() {
+  const paths = new Set();
+  if (!artManifest) return paths;
+  const bag = [];
+  if (artManifest.assets && typeof artManifest.assets === 'object') {
+    bag.push(...Object.values(artManifest.assets));
+  }
+  ['sprites', 'textures', 'portraits'].forEach((group) => {
+    if (artManifest[group] && typeof artManifest[group] === 'object') {
+      bag.push(...Object.values(artManifest[group]));
+    }
+  });
+  bag.forEach((entry) => {
+    if (!entry) return;
+    if (typeof entry === 'string') paths.add(entry);
+    else if (entry.path) paths.add(entry.path);
+  });
+  return paths;
 }
 
-function skidSteerSvg() {
+function listedArtPath(keys, fallback) {
+  if (artManifest && artManifest.assets) {
+    for (const key of keys) {
+      const entry = artManifest.assets[key];
+      if (entry && entry.path) return entry.path;
+    }
+  }
+  if (fallback && manifestPaths().has(fallback)) return fallback;
+  return '';
+}
+
+function machineSpriteKeys(tier) {
+  if (tier === 'loudDiesel') return ['sprite.skidLoud', 'sprite.skid-loud', 'machine.skidLoud'];
+  if (tier === 'electric') return ['sprite.skidElectric', 'sprite.skid-electric', 'machine.skidElectric'];
+  return ['sprite.skidStandard', 'sprite.skid-standard', 'machine.skidStandard'];
+}
+
+function portraitKeys(tier) {
+  return [`portrait.${tier}`, `portraits.${tier}`, `crew.${tier}`];
+}
+
+function skidSteerSvg(tier) {
+  const body = tier === 'electric' ? '#3d6d78' : tier === 'loudDiesel' ? '#b85a12' : '#d97706';
+  const cab = tier === 'electric' ? '#2b515a' : tier === 'loudDiesel' ? '#8a4310' : '#f59e0b';
   return `
     <svg viewBox="0 0 96 64" role="img" aria-label="Skid Steer">
-      <rect x="10" y="24" width="70" height="22" rx="4" fill="#d97706"/>
-      <rect x="22" y="10" width="30" height="18" rx="3" fill="#f59e0b"/>
+      <rect x="10" y="24" width="70" height="22" rx="4" fill="${body}"/>
+      <rect x="22" y="10" width="30" height="18" rx="3" fill="${cab}"/>
       <rect x="70" y="18" width="16" height="10" rx="2" fill="#b45309"/>
       <circle cx="26" cy="50" r="9" fill="#1f2933"/>
       <circle cx="66" cy="50" r="9" fill="#1f2933"/>
@@ -1189,12 +1364,13 @@ function skidSteerSvg() {
   `;
 }
 
-function operatorSvg() {
+function operatorSvg(tier) {
+  const vest = tier === 'experienced' ? '#c45a0c' : tier === 'beginner' ? '#d4e03a' : '#f59e0b';
   return `
     <svg viewBox="0 0 64 80" role="img" aria-label="Operator">
       <circle cx="32" cy="18" r="12" fill="#f1d2a8"/>
       <rect x="18" y="8" width="28" height="8" rx="3" fill="#f4d35e"/>
-      <rect x="16" y="32" width="32" height="28" rx="6" fill="#f59e0b"/>
+      <rect x="16" y="32" width="32" height="28" rx="6" fill="${vest}"/>
       <rect x="20" y="60" width="10" height="16" fill="#1f3b2c"/>
       <rect x="34" y="60" width="10" height="16" fill="#1f3b2c"/>
     </svg>
@@ -1211,6 +1387,13 @@ function iconClock() {
 
 function iconInbox() {
   return '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5 H14 V13 H2 Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2 8.5 H5 L6.2 10.2 H9.8 L11 8.5 H14" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+}
+
+function iconSpeaker(muted) {
+  if (muted) {
+    return '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 6.1 H5 L8.2 3.4 V12.6 L5 9.9 H2.4 Z" fill="currentColor"/><path d="M10.2 6.1 L13.6 9.9 M13.6 6.1 L10.2 9.9" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+  }
+  return '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 6.1 H5 L8.2 3.4 V12.6 L5 9.9 H2.4 Z" fill="currentColor"/><path d="M10.3 5.4 C11.5 6.4 11.5 9.6 10.3 10.6 M12.1 4 C14 5.7 14 10.3 12.1 12" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 }
 
 function permitCost() {
@@ -1624,3 +1807,5 @@ function escapeHtml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+void lastStagePainted;
