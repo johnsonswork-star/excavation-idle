@@ -1171,11 +1171,19 @@ function renderBoardSelections(state) {
 
 function paintSetupArt() {
   if (!rootEl) return;
-  const pad = artAsset('pad.stage0');
   rootEl.querySelectorAll('[data-setup-art="pad"]').forEach((host) => {
-    const key = pad && pad.path ? pad.path : '';
-    if (!key || host.dataset.ready === key) return;
-    host.innerHTML = `<img src="${escapeHtml(pad.path)}" alt="${escapeHtml(pad.alt || 'Oak Creek lot')}" />`;
+    const key = 'site-preview-textures';
+    if (host.dataset.ready === key) return;
+    host.innerHTML = `
+      <div class="site-preview" role="img" aria-label="Oak Creek staked house pad on grass">
+        <span class="site-preview-pad" aria-hidden="true"></span>
+        <span class="site-preview-grade" aria-hidden="true"></span>
+        <span class="site-preview-stake stake-tl" aria-hidden="true"></span>
+        <span class="site-preview-stake stake-tr" aria-hidden="true"></span>
+        <span class="site-preview-stake stake-bl" aria-hidden="true"></span>
+        <span class="site-preview-stake stake-br" aria-hidden="true"></span>
+      </div>
+    `;
     host.dataset.ready = key;
   });
 
@@ -1515,7 +1523,7 @@ function candidateList(state) {
     const info = operatorTierInfo(tier);
     return {
       id: `cand-${tier}`,
-      name: tier === 'beginner' ? 'Riley' : tier === 'experienced' ? 'Casey' : 'Morgan',
+      name: tier === 'beginner' ? 'Luis Ortega' : tier === 'experienced' ? 'Wes Harlan' : 'Hank Briggs',
       wage: info.wage,
       hireCost: info.hireCost,
       speedMultiplier: info.speed,

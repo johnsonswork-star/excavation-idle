@@ -80,17 +80,17 @@ export const TUNE = {
   cheapestHireFee: 100,
   candidateNamePool: [
     'Luis Ortega',
-    'Marisol Vega',
     'Hank Briggs',
-    'Keisha Ward',
     'Tomas Ruiz',
-    'April Nguyen',
     'Colt Brennan',
-    'Dana Whitfield',
     'Rafael Soto',
-    'Jamie Cole',
-    'Priya Shah',
     'Wes Harlan',
+    'Mateo Alvarez',
+    'Dustin Hale',
+    'Marcus Ellison',
+    'Owen Padilla',
+    'Brett Callahan',
+    'Jonah Briggs',
   ],
 
   skillHourThresholds: {
