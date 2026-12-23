@@ -1412,42 +1412,68 @@ function checkWalkoutBankruptcy(state, tune) {
   }
 }
 
-function failJob(state, ctx, reason) {
-  state.jobStatus = JOB_STATUS.FAILED;
-  state.paused = true;
-  const hits = topCostHits(state);
-  state.jobAutopsy = {
-    reason,
+const AUTOPSY_COST_LABELS = {
+  permit: 'Permit fees',
+  safetyPrep: 'Site safety setup',
+  machineUpfront: 'Machine rental or electric upfront',
+  hireFees: 'Operator hire fees',
+  wages: 'Operator wages',
+  fuel: 'Fuel',
+  wear: 'Wear and maintenance',
+  bribes: 'Neighbor bribes',
+  noiseFines: 'Noise citations',
+  vipFines: 'VIP / HOA President fine',
+  unpermittedFines: 'Unpermitted stop-work fine',
+  safetyFines: 'Site safety fines',
+  utilityWater: 'Water line strike',
+  utilityElectric: 'Electrical line strike',
+  financeFee: 'Credit line fee',
+  creditPrincipal: 'Credit line principal',
+};
+
+function jobCostLines(state) {
+  const ledger = (state && state.ledger) || {};
+  return Object.keys(AUTOPSY_COST_LABELS)
+    .filter((key) => Number(ledger[key]) > 0)
+    .map((key) => ({ key, label: AUTOPSY_COST_LABELS[key], amount: ledger[key] }))
+    .sort((a, b) => b.amount - a.amount);
+}
+
+function sumCostLines(lines) {
+  return (lines || []).reduce((sum, hit) => sum + (Number(hit.amount) || 0), 0);
+}
+
+function bankruptcyHeadline(reason, hits) {
+  const text = String(reason || '').trim();
+  if (text && /[.!?]$/.test(text) && text.split(/\s+/).length >= 4) return text;
+  const label = text || (hits && hits[0] && hits[0].label) || 'Job costs';
+  return `${label} drained the last of your cash.`;
+}
+
+export function buildBankruptcyAutopsy(state, reason) {
+  const costLines = jobCostLines(state);
+  const hits = costLines.slice(0, 5);
+  const headline = bankruptcyHeadline(reason, costLines);
+  return {
+    reason: headline,
     cash: state.cash,
     day: state.day,
     topCostHits: hits,
+    costLines,
+    totalCosts: sumCostLines(costLines),
     ledger: { ...state.ledger },
   };
-  logEvent(state, 'fail', `Out of Business. ${reason}`);
+}
+
+function failJob(state, ctx, reason) {
+  state.jobStatus = JOB_STATUS.FAILED;
+  state.paused = true;
+  state.jobAutopsy = buildBankruptcyAutopsy(state, reason);
+  logEvent(state, 'fail', `Out of Business. ${state.jobAutopsy.reason}`);
 }
 
 function topCostHits(state) {
-  const labels = {
-    permit: 'Permit fees',
-    safetyPrep: 'Site safety setup',
-    machineUpfront: 'Machine rental or electric upfront',
-    hireFees: 'Operator hire fees',
-    wages: 'Operator wages',
-    fuel: 'Fuel',
-    wear: 'Wear and maintenance',
-    bribes: 'Neighbor bribes',
-    noiseFines: 'Noise citations',
-    vipFines: 'VIP / HOA President fine',
-    unpermittedFines: 'Unpermitted stop-work fine',
-    safetyFines: 'Site safety fines',
-    utilityWater: 'Water line strike',
-    utilityElectric: 'Electrical line strike',
-  };
-  return Object.entries(state.ledger)
-    .filter(([key, value]) => labels[key] && value > 0)
-    .map(([key, value]) => ({ key, label: labels[key], amount: value }))
-    .sort((a, b) => b.amount - a.amount)
-    .slice(0, 5);
+  return jobCostLines(state).slice(0, 5);
 }
 
 function rollToNextDay(state) {

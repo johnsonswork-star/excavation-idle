@@ -703,14 +703,41 @@ function renderFinalBoard(state, job) {
         : 'No permit pinned yet',
   );
   const fleet = selectFleet(state, TUNE);
-  const machineText = draft.machineIds
-    .map((id) => {
+  const machineSlot = rootEl.querySelector('[data-slot-preview="machine"]');
+  const machineDetail = rootEl.querySelector('[data-slot-preview="machine-detail"]');
+  if (draft.machineIds.length >= 2) {
+    let rentalTotal = 0;
+    const shortNames = draft.machineIds.map((id) => {
       const machine = fleet.find((entry) => entry.id === id);
+      if (machine && !machine.owned) rentalTotal += machine.rentalCost || 0;
       if (!machine) return id;
-      return `${machine.name}, ${machine.owned ? 'Owned - $0 rental' : `Rental ${formatCash(machine.rentalCost)}`}`;
-    })
-    .join('; ');
-  setText('[data-slot-preview="machine"]', machineText || 'No machine pinned');
+      if (machine.id === 'miniExcavator') return 'Mini';
+      if (machine.id === 'compactDozer') return 'Dozer';
+      if (machine.id === 'electricSkid') return 'Electric';
+      if (machine.id === 'loudDieselSkid') return 'Loud skid';
+      return 'Skid';
+    });
+    setText('[data-slot-preview="machine"]', `${draft.machineIds.length} machines assigned`);
+    if (machineDetail) {
+      machineDetail.hidden = false;
+      machineDetail.textContent = `${shortNames.join(', ')}. Rental ${formatCash(rentalTotal)}`;
+    }
+    if (machineSlot) machineSlot.classList.add('is-condensed');
+  } else {
+    const machineText = draft.machineIds
+      .map((id) => {
+        const machine = fleet.find((entry) => entry.id === id);
+        if (!machine) return id;
+        return `${machine.name}, ${machine.owned ? 'Owned - $0 rental' : `Rental ${formatCash(machine.rentalCost)}`}`;
+      })
+      .join('; ');
+    setText('[data-slot-preview="machine"]', machineText || 'No machine pinned');
+    if (machineDetail) {
+      machineDetail.hidden = true;
+      machineDetail.textContent = '';
+    }
+    if (machineSlot) machineSlot.classList.remove('is-condensed');
+  }
   const crew = selectCrew(state, TUNE);
   const rosterOp = (crew.roster || []).find((entry) => entry.id === draft.operatorId);
   const hired = candidateList(state).find((entry) => entry.id === draft.candidateId);
@@ -1294,6 +1321,7 @@ function buildShell() {
                 <button type="button" class="pin-card summary-pick" data-step-jump="3">
                   <span class="zone-label">Machine</span>
                   <span data-slot-preview="machine">No machine pinned</span>
+                  <span class="choice-meta" data-slot-preview="machine-detail" hidden></span>
                 </button>
                 <button type="button" class="pin-card summary-pick" data-step-jump="4">
                   <span class="zone-label">Crew</span>
@@ -2213,9 +2241,18 @@ function ledgerCosts(ledger) {
 }
 
 function jobLedger(state) {
-  if (state.lastJobAutopsy && state.lastJobAutopsy.ledger) return state.lastJobAutopsy.ledger;
-  if (state.winSummary && state.winSummary.ledger) return state.winSummary.ledger;
+  if (state.jobStatus === 'failed' && state.jobAutopsy && state.jobAutopsy.ledger) {
+    return state.jobAutopsy.ledger;
+  }
+  if (state.jobStatus === 'won' && state.winSummary && state.winSummary.ledger) {
+    return state.winSummary.ledger;
+  }
+  if (state.jobStatus === 'won' && state.lastJobAutopsy && state.lastJobAutopsy.ledger) {
+    return state.lastJobAutopsy.ledger;
+  }
   if (state.jobAutopsy && state.jobAutopsy.ledger) return state.jobAutopsy.ledger;
+  if (state.winSummary && state.winSummary.ledger) return state.winSummary.ledger;
+  if (state.lastJobAutopsy && state.lastJobAutopsy.ledger) return state.lastJobAutopsy.ledger;
   return state.ledger || {};
 }
 
@@ -2266,28 +2303,35 @@ function winSummary(state) {
 function autopsySummary(state) {
   const raw = state.jobAutopsy || state.autopsy || {};
   const ledger = jobLedger(state);
-  const sourceHits = Array.isArray(raw.topCostHits)
-    ? raw.topCostHits
-    : Array.isArray(raw.topHits)
-      ? raw.topHits
-      : [];
-  const topHits = (sourceHits.length > 0 ? sourceHits : hitsFromLedger(ledger)).map((hit) => ({
+  const costLines = Array.isArray(raw.costLines) && raw.costLines.length > 0
+    ? raw.costLines
+    : hitsFromLedger(ledger, false);
+  const topHits = costLines.map((hit) => ({
     label: hit.label || hit.name || LEDGER_COST_LABELS[hit.key] || 'Cost hit',
     amount: firstNumber(hit.amount, hit.cost, ledgerValue(ledger, hit.key), 0),
   }));
+  const listedTotal = topHits.reduce((sum, hit) => sum + (Number(hit.amount) || 0), 0);
+  const totalCosts = Number.isFinite(raw.totalCosts) ? raw.totalCosts : listedTotal;
   return {
-    reason: raw.reason || 'Cash hit $0 or below, or the operator walked out without rehire cash.',
+    reason: formatAutopsyHeadline(raw.reason, topHits[0] && topHits[0].label),
     topHits,
-    totalCosts: ledgerCosts(ledger),
+    totalCosts: Math.abs(totalCosts - listedTotal) < 0.51 ? listedTotal : totalCosts,
   };
 }
 
-function hitsFromLedger(ledger) {
-  return LEDGER_COST_KEYS
+function formatAutopsyHeadline(reason, topLabel) {
+  const text = String(reason || '').trim();
+  if (text && /[.!?]$/.test(text) && text.split(/\s+/).length >= 4) return text;
+  const label = text || topLabel || 'Job costs';
+  return `${label} drained the last of your cash.`;
+}
+
+function hitsFromLedger(ledger, limitTop) {
+  const rows = LEDGER_COST_KEYS
     .filter((key) => Math.round(ledgerValue(ledger, key)) > 0)
     .map((key) => ({ key, label: LEDGER_COST_LABELS[key], amount: ledgerValue(ledger, key) }))
-    .sort((a, b) => b.amount - a.amount)
-    .slice(0, 5);
+    .sort((a, b) => b.amount - a.amount);
+  return limitTop === false ? rows : rows.slice(0, 5);
 }
 
 function inboxTitle(type) {

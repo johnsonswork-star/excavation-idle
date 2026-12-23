@@ -273,6 +273,17 @@ body {
   cursor: not-allowed;
 }
 
+.fleet-card .btn:disabled,
+.upgrade-card .btn:disabled,
+.fleet-card .btn-primary:disabled,
+.upgrade-card .btn-primary:disabled {
+  opacity: 1;
+  background: #cfc8bc;
+  color: #3a352e;
+  border-color: #8a8378;
+  cursor: not-allowed;
+}
+
 .btn-speed {
   min-width: var(--tap);
   padding: 0.3rem 0.4rem;
@@ -717,6 +728,24 @@ body.play-lock [data-build-stamp] {
 [data-office-setup][data-step="5"] .summary-pick {
   padding: 0.38rem 0.32rem 0.32rem;
   min-height: 0;
+}
+
+[data-office-setup][data-step="5"] .summary-pick [data-slot-preview="machine"] {
+  display: block;
+  font-size: 0.78rem;
+  line-height: 1.2;
+}
+
+[data-office-setup][data-step="5"] .summary-pick [data-slot-preview="machine-detail"] {
+  display: block;
+  margin-top: 0.12rem;
+  font-size: 0.68rem;
+  line-height: 1.2;
+  white-space: normal;
+}
+
+[data-office-setup][data-step="5"] .summary-pick [data-slot-preview="machine-detail"][hidden] {
+  display: none;
 }
 
 [data-office-setup][data-step="5"] .type-line {
